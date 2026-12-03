@@ -48,6 +48,61 @@ def test_numeric_error_counts_survive_summary() -> None:
     assert parsed["status"] == "failed"
 
 
+@pytest.mark.parametrize(
+    "passing_line",
+    [
+        "✔ storage failure rolls back (1ms)",
+        "? storage failure rolls back (1ms)",
+        "  ✔ ignores FAILED tests/x.py - example (1ms)",
+    ],
+)
+def test_node_passing_case_is_not_failure_evidence(passing_line: str) -> None:
+    output = f"{passing_line}\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\n"
+    parsed = parse_tool_output("npm test", output, 0)
+
+    assert parsed["parser"] == "node-test"
+    assert parsed["status"] == "success"
+    assert parsed["passed"] == 1
+    assert parsed["failed"] == 0
+    assert parsed["line_count"] == 5
+    assert parsed["first_failure"] is None
+    assert parsed["first_failure_reason"] is None
+
+
+def test_node_tap_subtest_descriptions_are_not_failure_evidence() -> None:
+    output = (
+        "TAP version 13\n# Subtest: storage failure rolls back\n"
+        "ok 1 - storage failure rolls back\n1..1\n# tests 1\n# pass 1\n# fail 0\n"
+    )
+    parsed = parse_tool_output("node --test", output)
+
+    assert parsed["status"] == "success"
+    assert parsed["first_failure"] is None
+    assert parsed["first_failure_reason"] is None
+
+
+@pytest.mark.parametrize(
+    ("failure_line", "exit_code", "failures"),
+    [
+        ("✖ writes a record (1ms)", 1, 1),
+        ("not ok 2 - writes a record", 1, 1),
+        ("Error: process terminated", 2, 0),
+    ],
+)
+def test_node_reports_real_failures_after_passing_case(
+    failure_line: str, exit_code: int, failures: int
+) -> None:
+    output = (
+        f"✔ handles storage failure (1ms)\n{failure_line}\n"
+        f"ℹ tests {1 + failures}\nℹ pass 1\nℹ fail {failures}\nℹ skipped 0\n"
+    )
+    parsed = parse_tool_output("npm test", output, exit_code)
+
+    assert parsed["status"] == "failed"
+    assert parsed["failed"] == failures
+    assert parsed["first_failure_reason"] == failure_line
+
+
 @pytest.mark.parametrize("extension", ["mjs", "cjs", "js", "unknown"])
 def test_selected_tests_keep_broad_command(extension: str) -> None:
     plan = [CheckTask("npm test", "unit_tests", ["npm", "test"], "medium", "detected")]
@@ -222,3 +277,61 @@ def test_cancellable_process_timeout_and_cancel(tmp_path: Path, cancelled: bool)
 def test_cancellable_missing_command(tmp_path: Path) -> None:
     result = run_command([str(tmp_path / "missing-command")], tmp_path, cancel_event=Event())
     assert result.exit_code == 127
+
+
+@pytest.mark.parametrize("mutation", ["production", "move", "shared_fixture"])
+def test_mixed_diff_catches_the_same_failure_as_full_suite(tmp_path: Path, mutation: str) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    (tmp_path / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    source = tmp_path / "storage.py"
+    source.write_text("def save():\n    return True\n", encoding="utf-8")
+    fixture = tmp_path / "tests" / "conftest.py"
+    fixture.write_text(
+        "import pytest\nfrom storage import save\n\n"
+        "@pytest.fixture\ndef saved():\n    return save()\n",
+        encoding="utf-8",
+    )
+    relevant = tmp_path / "tests" / "test_storage.py"
+    relevant.write_text("def test_save(saved):\n    assert saved\n", encoding="utf-8")
+    unrelated = tmp_path / "tests" / "test_other.py"
+    unrelated.write_text("def test_other():\n    assert True\n", encoding="utf-8")
+    for command in (
+        ["git", "init"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    ):
+        assert run_command(command, tmp_path).exit_code == 0
+    assert run_check(tmp_path, mode="full", use_cache=False).status == "success"
+
+    unrelated.write_text("def test_other():\n    assert 1 == 1\n", encoding="utf-8")
+    if mutation == "shared_fixture":
+        fixture.write_text(
+            "import pytest\n\n@pytest.fixture\ndef saved():\n    return False\n", encoding="utf-8"
+        )
+    elif mutation == "move":
+        assert run_command(["git", "mv", "storage.py", "old_storage.py"], tmp_path).exit_code == 0
+        source.write_text("def save():\n    return False\n", encoding="utf-8")
+    else:
+        source.write_text("def save():\n    return False\n", encoding="utf-8")
+
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    assert full.exit_code == changed.exit_code == 1
+    assert full.summary["results"][0]["failed"] == changed.summary["results"][0]["failed"] == 1
+    analysis = changed.summary["changed_analysis"]
+    assert analysis["strategy"] == (
+        "configuration_change" if mutation == "shared_fixture" else "mixed_changes"
+    )
+    assert analysis["confidence"] == "low"

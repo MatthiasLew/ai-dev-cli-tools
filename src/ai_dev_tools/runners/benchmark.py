@@ -16,6 +16,7 @@ from ai_dev_tools.security.secrets import mask_text
 from ai_dev_tools.utils.subprocess import CommandResult, run_command
 
 SCHEMA_VERSION = "1.0"
+TIMING_BASIS = "includes_warmup"
 TOKEN_ESTIMATION = "masked_utf8_bytes_divided_by_4"
 METRICS_PREFIX = "AI_DEV_BENCHMARK_METRICS="
 
@@ -61,11 +62,17 @@ def run_benchmark(
 
     rows: list[dict[str, Any]] = []
     working = Path(spec["working_directory"])
+    warmup_command = spec["warmup_command"] if cache_state == "warm" else None
     for number in range(1, trials + 1):
         reset = run_command(spec["reset_command"], working, timeout_seconds)
+        warmup = (
+            run_command(warmup_command, working, timeout_seconds)
+            if warmup_command is not None and reset.exit_code == 0
+            else None
+        )
         execution = (
             run_command(variants[variant], working, timeout_seconds)
-            if reset.exit_code == 0
+            if reset.exit_code == 0 and (warmup is None or warmup.exit_code == 0)
             else _skipped(variants[variant])
         )
         validation = (
@@ -73,7 +80,12 @@ def run_benchmark(
             if reset.exit_code == 0 and execution.exit_code == 0
             else _skipped(spec["validation_command"])
         )
-        rows.append(_trial_row(number, reset, execution, validation))
+        row = _trial_row(number, reset, execution, validation, warmup=warmup)
+        if warmup is not None:
+            row["exit_codes"]["warmup"] = warmup.exit_code
+            row["warmup_seconds"] = round(warmup.duration_seconds, 3)
+            row["timed_out"] |= warmup.timed_out
+        rows.append(row)
 
     correct = sum(bool(row["correct"]) for row in rows)
     report.status = "success" if correct == len(rows) else "failed"
@@ -85,6 +97,8 @@ def run_benchmark(
         "variant": variant,
         "client": client,
         "cache_state": cache_state,
+        "timing_basis": TIMING_BASIS,
+        "cache_preparation": "reset_and_warmup" if warmup_command is not None else "reset_only",
         "trials": rows,
         "statistics": _statistics(rows),
         "correct_trials": correct,
@@ -137,7 +151,6 @@ def compare_benchmarks(project_root: Path, baseline: Path, candidate: Path) -> R
     )
     metric_names = (
         "median_seconds",
-        "median_time_to_actionable_result_seconds",
         "median_agent_visible_bytes",
         "median_estimated_tokens",
         "median_commands",
@@ -145,13 +158,23 @@ def compare_benchmarks(project_root: Path, baseline: Path, candidate: Path) -> R
         "median_files_read",
         "median_selection_precision",
         "median_selection_recall",
-        "median_reported_input_tokens",
-        "median_reported_output_tokens",
     )
     metrics = {
         key: _comparison(_stat_value(left_stats, key), _stat_value(right_stats, key))
         for key in metric_names
     }
+    actionable_key = "median_time_to_actionable_result_seconds"
+    metrics[actionable_key] = _optional_comparison(
+        left_stats.get(actionable_key), right_stats.get(actionable_key)
+    )
+    complete_usage = _has_complete_reported_usage(left_summary) and _has_complete_reported_usage(
+        right_summary
+    )
+    for key in ("median_reported_input_tokens", "median_reported_output_tokens"):
+        metrics[key] = _optional_comparison(
+            left_stats.get(key) if complete_usage else None,
+            right_stats.get(key) if complete_usage else None,
+        )
     report.status = "success" if valid else "failed"
     report.summary = {
         "valid": valid,
@@ -223,6 +246,7 @@ def gate_benchmarks(
         report.issues.extend(comparison.issues)
         return report
     try:
+        baseline_summary = _load_run(project_root, baseline)["summary"]
         candidate_run = _load_run(project_root, candidate)
         stats = candidate_run["summary"]["statistics"]
     except (OSError, ValueError, json.JSONDecodeError, KeyError) as exc:
@@ -245,12 +269,18 @@ def gate_benchmarks(
             _stat_value(stats, "total_false_negative_items") <= max_false_negatives
         ),
         "reported_tokens": (
-            _stat_value(stats, "reported_token_trials") == len(candidate_run["summary"]["trials"])
+            _has_complete_reported_usage(baseline_summary)
+            and _has_complete_reported_usage(candidate_run["summary"])
             if require_reported_tokens
             else True
         ),
         "reported_token_regression": (
-            _percent_within(metrics["median_reported_input_tokens"], max_token_regression)
+            all(
+                _reported_usage_within(
+                    metrics[f"median_reported_{kind}_tokens"], max_token_regression
+                )
+                for kind in ("input", "output")
+            )
             if require_reported_tokens
             else True
         ),
@@ -388,6 +418,9 @@ def _load_spec(project_root: Path, path: Path) -> dict[str, Any]:
         "working_directory": working,
         "variants": variants,
         "reset_command": _command(data.get("reset_command"), "reset_command"),
+        "warmup_command": (
+            _command(data["warmup_command"], "warmup_command") if "warmup_command" in data else None
+        ),
         "validation_command": _command(data.get("validation_command"), "validation_command"),
     }
 
@@ -403,9 +436,13 @@ def _trial_row(
     reset: CommandResult,
     execution: CommandResult,
     validation: CommandResult,
+    *,
+    warmup: CommandResult | None = None,
 ) -> dict[str, Any]:
     metrics, execution_visible = _execution_metrics(execution)
     visible = mask_text(execution_visible + validation.combined_output).encode("utf-8")
+    preparation_seconds = reset.duration_seconds + (warmup.duration_seconds if warmup else 0)
+    prepared = reset.exit_code == 0 and (warmup is None or warmup.exit_code == 0)
     actionable = metrics.get("actionable_seconds", execution.duration_seconds)
     commands = metrics.get("commands", 3)
     validation_subprocesses = metrics.get("validation_subprocesses", 1)
@@ -424,20 +461,34 @@ def _trial_row(
     )
     return {
         "trial": number,
-        "correct": reset.exit_code == execution.exit_code == validation.exit_code == 0,
+        "correct": prepared and execution.exit_code == validation.exit_code == 0,
         "duration_seconds": round(
-            reset.duration_seconds + execution.duration_seconds + validation.duration_seconds,
+            preparation_seconds + execution.duration_seconds + validation.duration_seconds,
             3,
         ),
-        "time_to_actionable_result_seconds": round(reset.duration_seconds + float(actionable), 3),
+        "reset_seconds": round(reset.duration_seconds, 3),
+        "execution_seconds": round(execution.duration_seconds, 3),
+        "validation_seconds": round(validation.duration_seconds, 3),
+        "time_to_actionable_result_seconds": (
+            round(preparation_seconds + float(actionable), 3) if prepared else None
+        ),
         "commands": int(commands),
+        "command_count_reported": "commands" in metrics,
         "validation_subprocesses": int(validation_subprocesses),
         "agent_visible_bytes": len(visible),
         "estimated_tokens": math.ceil(len(visible) / 4),
-        "reported_input_tokens": int(metrics.get("input_tokens", 0)),
-        "reported_output_tokens": int(metrics.get("output_tokens", 0)),
+        "reported_input_tokens": metrics.get("input_tokens"),
+        "reported_output_tokens": metrics.get("output_tokens"),
+        "provider_usage": (
+            "provider_reported"
+            if {"input_tokens", "output_tokens"} <= metrics.keys()
+            else "partial"
+            if {"input_tokens", "output_tokens"} & metrics.keys()
+            else "unavailable"
+        ),
         "iterations": int(metrics.get("iterations", 1)),
         "files_read": int(metrics.get("files_read", 0)),
+        "file_reads_reported": "files_read" in metrics,
         "selection_precision": (
             round(min(true_positive_items, selected_items) / selected_items, 4)
             if precision_reported and selected_items
@@ -514,49 +565,64 @@ def _execution_metrics(execution: CommandResult) -> tuple[dict[str, float | int]
     return metrics, visible
 
 
-def _statistics(rows: list[dict[str, Any]]) -> dict[str, float]:
+def _statistics(rows: list[dict[str, Any]]) -> dict[str, float | None]:
     def values(key: str) -> list[float]:
         return [float(row[key]) for row in rows]
 
+    def median_reported(key: str) -> float | None:
+        samples = [row[key] for row in rows if row.get(key) is not None]
+        return round(statistics.median(samples), 3) if samples else None
+
+    warmups = [row["warmup_seconds"] for row in rows if "warmup_seconds" in row]
     durations = values("duration_seconds")
+    execution = values("execution_seconds")
     return {
         "median_seconds": round(statistics.median(durations), 3),
+        "p95_seconds": _p95(durations),
+        "median_reset_seconds": round(statistics.median(values("reset_seconds")), 3),
+        "p95_reset_seconds": _p95(values("reset_seconds")),
+        "median_warmup_seconds": median_reported("warmup_seconds"),
+        "p95_warmup_seconds": _p95(warmups) if warmups else None,
+        "median_validation_seconds": round(statistics.median(values("validation_seconds")), 3),
+        "p95_validation_seconds": _p95(values("validation_seconds")),
+        "median_execution_seconds": round(statistics.median(execution), 3),
+        "p95_execution_seconds": _p95(execution),
         "duration_stdev_seconds": (
             round(statistics.stdev(durations), 3) if len(durations) > 1 else 0.0
         ),
-        "median_time_to_actionable_result_seconds": round(
-            statistics.median(values("time_to_actionable_result_seconds")), 3
+        "median_time_to_actionable_result_seconds": median_reported(
+            "time_to_actionable_result_seconds"
         ),
         "median_agent_visible_bytes": round(statistics.median(values("agent_visible_bytes")), 3),
         "median_estimated_tokens": round(statistics.median(values("estimated_tokens")), 3),
         "median_commands": round(statistics.median(values("commands")), 3),
+        "command_count_trials": sum(row["command_count_reported"] for row in rows),
         "median_iterations": round(statistics.median(values("iterations")), 3),
         "median_files_read": round(statistics.median(values("files_read")), 3),
+        "file_read_trials": sum(row["file_reads_reported"] for row in rows),
         "median_selection_precision": round(statistics.median(values("selection_precision")), 4),
         "median_selection_recall": round(statistics.median(values("selection_recall")), 4),
         "total_false_negative_items": round(sum(values("false_negative_items")), 3),
         "selection_metric_trials": round(sum(values("selection_metrics_reported")), 3),
-        "median_reported_input_tokens": round(
-            statistics.median(values("reported_input_tokens")), 3
-        ),
-        "median_reported_output_tokens": round(
-            statistics.median(values("reported_output_tokens")), 3
-        ),
-        "reported_token_trials": round(
-            sum(
-                1
-                for row in rows
-                if int(row["reported_input_tokens"]) > 0
-                or int(row["reported_output_tokens"]) > 0
-            ),
-            3,
-        ),
+        "median_reported_input_tokens": median_reported("reported_input_tokens"),
+        "median_reported_output_tokens": median_reported("reported_output_tokens"),
+        "reported_token_trials": sum(row["provider_usage"] == "provider_reported" for row in rows),
     }
+
+
+def _p95(values: list[float]) -> float:
+    return round(sorted(values)[math.ceil(0.95 * len(values)) - 1], 3)
 
 
 def _stat_value(stats: dict[str, Any], key: str) -> float:
     value = stats.get(key, 0.0)
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def _optional_comparison(baseline: object, candidate: object) -> dict[str, float | None]:
+    if isinstance(baseline, (int, float)) and isinstance(candidate, (int, float)):
+        return _comparison(float(baseline), float(candidate))
+    return dict.fromkeys(("baseline", "candidate", "absolute_change", "percent_change"))
 
 
 def _comparison(baseline: float, candidate: float) -> dict[str, float | None]:
@@ -572,6 +638,26 @@ def _comparison(baseline: float, candidate: float) -> dict[str, float | None]:
 def _percent_within(metric: dict[str, Any], maximum: float) -> bool:
     change = metric.get("percent_change")
     return change is None or (isinstance(change, (int, float)) and change <= maximum)
+
+
+def _has_complete_reported_usage(summary: dict[str, Any]) -> bool:
+    trials = summary["trials"]
+    return bool(trials) and all(
+        row.get("provider_usage") == "provider_reported"
+        and all(
+            type(row.get(key)) is int and row[key] >= 0
+            for key in ("reported_input_tokens", "reported_output_tokens")
+        )
+        for row in trials
+    )
+
+
+def _reported_usage_within(metric: dict[str, float | None], maximum: float) -> bool:
+    baseline = metric["baseline"]
+    candidate = metric["candidate"]
+    if baseline is None or candidate is None:
+        return False
+    return _percent_within(metric, maximum) if baseline > 0 else candidate == 0
 
 
 def _minimum_reduction(metric: dict[str, Any], minimum: float) -> bool:
@@ -615,6 +701,13 @@ def _validate_comparable(left: dict[str, Any], right: dict[str, Any]) -> None:
         raise ValueError("Benchmark variants must differ")
     if left["summary"].get("client", "generic") != right["summary"].get("client", "generic"):
         raise ValueError("Benchmark client differs")
+    preparation = left["summary"].get("cache_preparation", "reset_only")
+    if preparation != right["summary"].get("cache_preparation", "reset_only"):
+        raise ValueError("Benchmark cache preparation differs")
+    if preparation == "reset_and_warmup" and any(
+        run["summary"].get("timing_basis") != TIMING_BASIS for run in (left, right)
+    ):
+        raise ValueError("Re-run primed benchmarks to get comparable warmup-inclusive timings")
 
 
 def _outcomes(summary: dict[str, Any]) -> list[str]:
