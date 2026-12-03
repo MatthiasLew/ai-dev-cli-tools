@@ -47,9 +47,15 @@ evidence for a separate validator. Their fixture version is 2 to reflect the str
 
 Cold and warm results are compared within the same cache state. Give a suite an optional
 `warmup_command` array to prime the cache after each reset and before each measured warm trial.
-The warmup must succeed. Its time is recorded separately. Existing suites without a warmup
-report `cache_preparation: reset_only`; use their reset semantics when interpreting the label.
+The warmup must succeed before the variant starts. Reports record warmup separately and include
+its elapsed time in the end-to-end duration, which sums reset, warmup, execution and validation.
+Time to an actionable result includes preparation plus the driver-reported time or, by default,
+execution time. Execution-only timing covers the variant command. A failed warmup contributes
+elapsed time and leaves time to an actionable result unavailable.
+
 A comparison requires the same suite, fixture version, cache preparation, and outcome signatures.
+Reset-only reports remain timing-compatible with older runs. Primed reports must record
+`timing_basis: includes_warmup` on both sides. Rerun older primed reports to compare them.
 
 Each run records median and nearest-rank p95 for end-to-end and measured execution time,
 time to an actionable result, standard deviation,
@@ -78,10 +84,12 @@ never presented as exact model-token counts. `selection_metric_trials` is zero w
 recall were not reported; their zero medians must not be interpreted as measured selection quality.
 
 Use `--client codex|claude|cursor|gemini|generic` to label runs from a real client adapter. A real adapter
-should emit `input_tokens` or `output_tokens` in its private metrics line. The
-`--require-reported-tokens` gate requires provider-reported usage in every trial of both variants.
-Use the same instrumentation in both variants. The gate checks input and output token medians
-separately from the estimate gate.
+should emit both `input_tokens` and `output_tokens` from provider records in its private metrics
+line. Missing counters remain unavailable, and an explicitly reported zero is a valid count.
+The `--require-reported-tokens` gate requires both counters with per-trial provider provenance in
+every trial of both variants. Rerun older reports without that provenance for usage comparisons.
+The gate checks input and output token medians separately from the estimate gate. Use the same
+instrumentation in both variants.
 
 Every comparison and gate is advisory and requires human approval. A passing candidate that is
 both faster and smaller returns `adopt_candidate`; a passing tradeoff returns `keep_baseline`; any
