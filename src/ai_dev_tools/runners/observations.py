@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from pathlib import Path
 from typing import Any
 
+from ai_dev_tools.runners.feedback_storage import feedback_file_lock, write_feedback_text
 from ai_dev_tools.security.secrets import mask_text
 
 OBSERVATION_SCHEMA_VERSION = "1"
@@ -17,37 +17,40 @@ def update_observation_lifecycle(
     root: Path, current: dict[str, object]
 ) -> tuple[dict[str, Any], Path]:
     path = _manifest_path(root)
-    manifest = _load_manifest(path)
-    references = _dict_list(manifest.get("referenced"))
-    duplicate_count = _integer(manifest.get("duplicate_observations_suppressed"))
-    previous = manifest.get("current")
-
     current_record = _record(current)
-    if isinstance(previous, dict):
-        if previous.get("fingerprint") == current_record["fingerprint"]:
-            duplicate_count += 1
-        else:
-            reference = _archive_observation(root, previous)
-            references = [
-                reference,
-                *[
-                    item
-                    for item in references
-                    if item.get("evidence_id") != reference["evidence_id"]
-                ],
-            ][:MAX_REFERENCES]
+    with feedback_file_lock(path):
+        manifest = _load_manifest(path)
+        references = _dict_list(manifest.get("referenced"))
+        duplicate_count = _integer(manifest.get("duplicate_observations_suppressed"))
+        previous = manifest.get("current")
 
-    lifecycle = {
-        "schema_version": OBSERVATION_SCHEMA_VERSION,
-        "current": current_record,
-        "current_retained_reasons": _retained_reasons(current_record),
-        "referenced": references,
-        "superseded_count": len(references),
-        "duplicate_observations_suppressed": duplicate_count,
-        "referenced_chars_avoided": sum(_integer(item.get("size_chars")) for item in references),
-        "expansion_command": "ai-dev explain <observation-evidence-id> --tail 100",
-    }
-    _atomic_write(path, lifecycle)
+        if isinstance(previous, dict):
+            if previous.get("fingerprint") == current_record["fingerprint"]:
+                duplicate_count += 1
+            else:
+                reference = _archive_observation(root, previous)
+                references = [
+                    reference,
+                    *[
+                        item
+                        for item in references
+                        if item.get("evidence_id") != reference["evidence_id"]
+                    ],
+                ][:MAX_REFERENCES]
+
+        lifecycle = {
+            "schema_version": OBSERVATION_SCHEMA_VERSION,
+            "current": current_record,
+            "current_retained_reasons": _retained_reasons(current_record),
+            "referenced": references,
+            "superseded_count": len(references),
+            "duplicate_observations_suppressed": duplicate_count,
+            "referenced_chars_avoided": sum(
+                _integer(item.get("size_chars")) for item in references
+            ),
+            "expansion_command": "ai-dev explain <observation-evidence-id> --tail 100",
+        }
+        _atomic_write(path, lifecycle)
     return lifecycle, path
 
 
@@ -105,13 +108,9 @@ def _load_manifest(path: Path) -> dict[str, Any]:
 
 
 def _atomic_write(path: Path, payload: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        mask_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"),
-        encoding="utf-8",
+    write_feedback_text(
+        path, mask_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
     )
-    os.replace(temporary, path)
 
 
 def _manifest_path(root: Path) -> Path:

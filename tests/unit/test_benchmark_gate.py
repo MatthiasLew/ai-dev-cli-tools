@@ -3,9 +3,16 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from ai_dev_tools.models.report import Artifact, Report
 from ai_dev_tools.runners import benchmark
-from ai_dev_tools.runners.benchmark import gate_benchmarks, run_benchmark_corpus
+from ai_dev_tools.runners.benchmark import (
+    compare_benchmarks,
+    gate_benchmarks,
+    run_benchmark_corpus,
+)
+from ai_dev_tools.utils.subprocess import CommandResult
 
 
 def _run(path: Path, variant: str, *, seconds: float, tokens: float) -> None:
@@ -57,16 +64,12 @@ def test_benchmark_gate_enforces_efficiency_and_quality_thresholds(tmp_path: Pat
     assert failed.summary["rollback_advised"] is True
 
     _run(candidate, "ai-dev", seconds=11, tokens=90)
-    reduced = gate_benchmarks(
-        tmp_path, baseline, candidate, min_token_reduction=15
-    )
+    reduced = gate_benchmarks(tmp_path, baseline, candidate, min_token_reduction=15)
     assert reduced.status == "failed"
     assert reduced.summary["checks"]["token_reduction"] is False
 
     _run(candidate, "ai-dev", seconds=11, tokens=80)
-    reduced = gate_benchmarks(
-        tmp_path, baseline, candidate, min_token_reduction=15
-    )
+    reduced = gate_benchmarks(tmp_path, baseline, candidate, min_token_reduction=15)
     assert reduced.status == "success"
 
 
@@ -78,13 +81,55 @@ def test_gate_advises_adoption_only_for_faster_lower_token_candidate(
     _run(baseline, "baseline", seconds=10, tokens=100)
     _run(candidate, "ai-dev", seconds=8, tokens=75)
 
-    report = gate_benchmarks(
-        tmp_path, baseline, candidate, min_token_reduction=20
-    )
+    report = gate_benchmarks(tmp_path, baseline, candidate, min_token_reduction=20)
 
     assert report.status == "success"
     assert report.summary["decision"] == "adopt_candidate"
     assert report.summary["requires_human_approval"] is True
+
+
+def test_gate_requires_usage_on_both_sides_and_checks_output_tokens(tmp_path: Path) -> None:
+    baseline, candidate = (tmp_path / name for name in ("baseline.json", "candidate.json"))
+    _run(baseline, "baseline", seconds=10, tokens=100)
+    _run(candidate, "ai-dev", seconds=10, tokens=100)
+
+    def add_usage(path: Path, output_tokens: int) -> None:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["summary"]["trials"][0].update(
+            provider_usage="provider_reported",
+            reported_input_tokens=80,
+            reported_output_tokens=output_tokens,
+        )
+        data["summary"]["statistics"].update(
+            reported_token_trials=1,
+            median_reported_input_tokens=80,
+            median_reported_output_tokens=output_tokens,
+        )
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    add_usage(candidate, 80)
+    missing = gate_benchmarks(tmp_path, baseline, candidate, require_reported_tokens=True)
+    assert missing.status == "failed"
+    assert missing.summary["checks"]["reported_tokens"] is False
+
+    add_usage(baseline, 40)
+    larger = gate_benchmarks(tmp_path, baseline, candidate, require_reported_tokens=True)
+    assert larger.status == "failed"
+    assert larger.summary["checks"]["reported_token_regression"] is False
+
+    add_usage(candidate, 40)
+    assert gate_benchmarks(tmp_path, baseline, candidate, require_reported_tokens=True).status == (
+        "success"
+    )
+
+    add_usage(baseline, 0)
+    assert gate_benchmarks(tmp_path, baseline, candidate, require_reported_tokens=True).status == (
+        "failed"
+    )
+    add_usage(candidate, 0)
+    assert gate_benchmarks(tmp_path, baseline, candidate, require_reported_tokens=True).status == (
+        "success"
+    )
 
 
 def test_corpus_runs_every_suite_and_aggregates_gates(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
@@ -164,3 +209,56 @@ def test_corpus_reports_failed_suite_gate(monkeypatch, tmp_path: Path) -> None: 
     report = run_benchmark_corpus(tmp_path, manifest, trials=1)
     assert report.status == "failed"
     assert report.issues[0].code == "CORPUS_REGRESSION"
+
+
+@pytest.mark.parametrize("side", ["baseline", "ai-dev"])
+@pytest.mark.parametrize("missing", ["input_tokens", "output_tokens", "legacy"])
+def test_gate_rejects_ambiguous_usage_on_either_side(
+    tmp_path: Path, side: str, missing: str
+) -> None:
+    baseline, candidate = (tmp_path / name for name in ("baseline.json", "candidate.json"))
+    for variant, path in (("baseline", baseline), ("ai-dev", candidate)):
+        _run(path, variant, seconds=10, tokens=100)
+        counts = {"input_tokens": 80, "output_tokens": 40}
+        if variant == side and missing != "legacy":
+            del counts[missing]
+        command = CommandResult(["driver"], 0, "", "", 1.0)
+        execution = CommandResult(
+            ["driver"], 0, "", benchmark.METRICS_PREFIX + json.dumps(counts), 1.0
+        )
+        row = benchmark._trial_row(1, command, execution, command)
+        if variant == side and missing == "legacy":
+            del row["provider_usage"]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["summary"]["trials"][0].update(row, outcome_signature="same")
+        # Simulate an unreliable historical aggregate even when a counter is absent.
+        data["summary"]["statistics"].update(
+            reported_token_trials=1,
+            median_reported_input_tokens=counts.get("input_tokens", 0),
+            median_reported_output_tokens=counts.get("output_tokens", 0),
+        )
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    result = gate_benchmarks(tmp_path, baseline, candidate, require_reported_tokens=True)
+    assert result.status == "failed"
+    assert result.summary["checks"]["reported_tokens"] is False
+    assert result.summary["checks"]["reported_token_regression"] is False
+    assert gate_benchmarks(tmp_path, baseline, candidate).status == "success"
+
+
+@pytest.mark.parametrize("legacy_side", ["baseline", "ai-dev", "both"])
+def test_comparison_requires_warmup_inclusive_timing_for_primed_runs(
+    tmp_path: Path, legacy_side: str
+) -> None:
+    baseline, candidate = (tmp_path / name for name in ("baseline.json", "candidate.json"))
+    for variant, path in (("baseline", baseline), ("ai-dev", candidate)):
+        _run(path, variant, seconds=10, tokens=100)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["summary"].update(cache_state="warm", cache_preparation="reset_and_warmup")
+        if legacy_side not in (variant, "both"):
+            data["summary"]["timing_basis"] = benchmark.TIMING_BASIS
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    result = compare_benchmarks(tmp_path, baseline, candidate)
+    assert result.status == "invalid_configuration"
+    assert "Re-run primed benchmarks" in result.summary["message"]

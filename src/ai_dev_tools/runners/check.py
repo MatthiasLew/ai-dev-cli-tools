@@ -409,7 +409,7 @@ def _tasks_for_mode(
             task for task in plan if task.cost == "fast" or task.category in {"lint", "typecheck"}
         ]
         return fast_tasks or [task for task in plan if task.category == "unit_tests"][:1]
-    broad_strategies = {"no_changes", "configuration_change"}
+    broad_strategies = {"no_changes", "configuration_change", "mixed_changes"}
     if changed is None or changed.strategy in broad_strategies:
         return [
             task for task in plan if task.category in {"format", "lint", "typecheck", "unit_tests"}
