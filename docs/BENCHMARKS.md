@@ -145,7 +145,8 @@ scan, index and semantic index, a repeated index invocation, Git inspection afte
 symbol lookup, context building, affected-test planning, and MCP startup plus `project_status`.
 The validator independently checks fixture coverage, the edited file hash, old/new symbols,
 cache reuse, the expected test selection, and the MCP result. Baseline forces repository index
-rebuilds, while the candidate updates incrementally. The optional warmup builds both indexes.
+rebuilds, while the candidate updates incrementally. An explicit warmup must build both indexes
+and leave a warmup receipt. An unexpected cache or evidence from a prior trial fails preparation.
 
 Run both variants for each cache state and size, serially in a given checkout. Use 20 or more
 trials for tail analysis. A nearest-rank p95 from three trials is the maximum of those three.
@@ -173,7 +174,9 @@ Run both variants with `--client <client> --cache-state cold` and pass the resul
 `benchmark gate --require-reported-tokens`. The driver should record per-tool elapsed time and
 source reads from local client events in its own sanitized trial log, and emit counts and actual
 provider input/output usage through `AI_DEV_BENCHMARK_METRICS`. Derive selection metrics from
-fixture ground truth. Emit token counts only from provider usage records. Reports distinguish complete,
+fixture ground truth. The report counts trials that supplied command and file-read measurements,
+so default values remain distinguishable from observations. Emit token counts only from provider
+usage records. Reports distinguish complete,
 partial and unavailable provider usage, and token comparisons require complete measurements from
 both variants. A reported zero remains zero. Record pricing version, cached input and other
 provider-specific usage separately if calculating cost. The supplied real-agent fixture
