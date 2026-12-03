@@ -70,7 +70,7 @@ def test_nonzero_check_result_cannot_report_success(monkeypatch, tmp_path: Path)
     assert result["status"] == "failed"
 
 
-def test_changed_mode_reports_broad_fallback(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
+def test_changed_mode_reports_mixed_change_fallback(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     (tmp_path / ".ai-dev-tools.toml").write_text("[commands]\ntest='pytest'\n", encoding="utf-8")
 
     def fake_run(command: list[str], root: Path, timeout_seconds: int = 300) -> CommandResult:
@@ -87,7 +87,8 @@ def test_changed_mode_reports_broad_fallback(monkeypatch, tmp_path: Path) -> Non
     monkeypatch.setattr(check, "run_command", fake_run)
     report = check.run_check(tmp_path, "changed")
     changed = report.summary["changed_analysis"]
-    assert changed["strategy"] == "changed_test_direct"
+    assert changed["strategy"] == "mixed_changes"
+    assert changed["confidence"] == "low"
     assert changed["changed_files"] == ["src/app.py", "tests/test_app.py"]
     result = report.summary["results"][0]
     assert result["passed"] == 2

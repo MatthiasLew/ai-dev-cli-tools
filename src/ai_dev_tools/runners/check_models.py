@@ -15,6 +15,7 @@ ChangedStrategy = Literal[
     "workspace_match",
     "configured_mapping",
     "configuration_change",
+    "mixed_changes",
     "broad_fallback",
     "no_changes",
 ]
