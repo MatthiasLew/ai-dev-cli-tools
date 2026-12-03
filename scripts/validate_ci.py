@@ -9,6 +9,7 @@ RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 PUBLISH = ROOT / ".github" / "workflows" / "publish-pypi.yml"
 REQUIRED_OS = ["ubuntu-latest", "windows-latest", "macos-latest"]
 REQUIRED_PYTHON = ['"3.11"', '"3.12"', '"3.13"', '"3.14"']
+PYPI_PUBLISH_ACTION = "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086"
 REQUIRED_TESTPYPI_RELEASE_TOKENS = [
     'tags:',
     '- "v*"',
@@ -23,7 +24,7 @@ REQUIRED_TESTPYPI_RELEASE_TOKENS = [
     "gh release create",
     "--draft",
     "--prerelease",
-    "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33",
+    PYPI_PUBLISH_ACTION,
 ]
 REQUIRED_PYPI_PUBLISH_TOKENS = [
     "release:",
@@ -37,7 +38,7 @@ REQUIRED_PYPI_PUBLISH_TOKENS = [
     "id-token: write",
     "--installer pipx",
     "github.event.release.prerelease == false",
-    "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33",
+    PYPI_PUBLISH_ACTION,
 ]
 REQUIRED_STEPS = [
     "ruff check .",
