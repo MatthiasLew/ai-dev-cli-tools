@@ -21,6 +21,9 @@ SOURCE = "packages/service/pricing.py"
 TEST = "tests/test_pricing.py"
 SIZES = {"small": (1, 4), "monorepo": (40, 25)}
 MARKER = "ai-dev repository benchmark fixture v1\n"
+WARM_RECEIPT = ".ai/benchmark-warm-ready"
+EVIDENCE = ".ai/benchmark-evidence.json"
+INDEX_FILES = ("repository-index.json", "semantic-index.json")
 
 
 def write(path: Path, value: str) -> None:
@@ -112,12 +115,34 @@ def reset(root: Path, size: str) -> None:
     )
 
 
+def check_cache_preparation(root: Path) -> bool:
+    cache = root / ".ai" / "cache"
+    primed = (root / WARM_RECEIPT).is_file()
+    if (root / EVIDENCE).exists():
+        raise ValueError("Repository trial requires a fresh reset")
+    if primed:
+        if not all((cache / name).is_file() for name in INDEX_FILES):
+            raise ValueError("Explicit warmup did not populate both repository indexes")
+    elif cache.exists():
+        raise ValueError("Cold repository trial started with existing cache state")
+    return primed
+
+
+def warmup(root: Path) -> None:
+    if check_cache_preparation(root):
+        raise ValueError("Repository warmup requires a fresh reset")
+    cli(root, "index", "update")
+    cli(root, "semantic", "index", "--backend", "structural")
+    write(root / WARM_RECEIPT, "warmup complete\n")
+
+
 def measure(root: Path, mode: str) -> None:
+    primed = check_cache_preparation(root)
     index_mode = "rebuild" if mode == "baseline" else "update"
     semantic_flags = ("--rebuild",) if mode == "baseline" else ()
     reports: dict[str, Any] = {
         "mode": mode,
-        "primed": (root / ".ai" / "cache" / "semantic-index.json").is_file(),
+        "primed": primed,
         "version": cli(root, "--version").strip(),
         "scan": json.loads(cli(root, "scan")),
         "initial_index": json.loads(cli(root, "index", index_mode)),
@@ -168,7 +193,7 @@ def measure(root: Path, mode: str) -> None:
             request=requests,
         ).splitlines()
     ]
-    write(root / ".ai" / "benchmark-evidence.json", json.dumps(reports))
+    write(root / EVIDENCE, json.dumps(reports))
     print("Collected repository workflow evidence")
     selected = _selected_tests(reports)
     metrics = {
@@ -188,7 +213,7 @@ def _selected_tests(reports: dict[str, Any]) -> set[str]:
 
 
 def validate(root: Path, size: str) -> None:
-    reports = read_json(root / ".ai" / "benchmark-evidence.json")
+    reports = read_json(root / EVIDENCE)
     expected_hash = hashlib.sha256(b"def calculate_adjusted_total():\n    return 123\n").hexdigest()
     index = read_json(root / ".ai" / "cache" / "repository-index.json")
     semantic = read_json(root / ".ai" / "cache" / "semantic-index.json")
@@ -232,8 +257,7 @@ def main() -> None:
     if args.action == "reset":
         reset(root, args.size)
     elif args.action == "warmup":
-        cli(root, "index", "update")
-        cli(root, "semantic", "index", "--backend", "structural")
+        warmup(root)
     elif args.action == "validate":
         validate(root, args.size)
     else:

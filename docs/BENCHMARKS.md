@@ -153,7 +153,8 @@ scan, index and semantic index, a repeated index invocation, Git inspection afte
 symbol lookup, context building, affected-test planning, and MCP startup plus `project_status`.
 The validator independently checks fixture coverage, the edited file hash, old/new symbols,
 cache reuse, the expected test selection, and the MCP result. Baseline forces repository index
-rebuilds, while the candidate updates incrementally. The optional warmup builds both indexes.
+rebuilds, while the candidate updates incrementally. An explicit warmup must build both indexes
+and leave a warmup receipt. An unexpected cache or evidence from a prior trial fails preparation.
 
 Run both variants for each cache state and size, serially in a given checkout. Use 20 or more
 trials for tail analysis. A nearest-rank p95 from three trials is the maximum of those three.
@@ -170,13 +171,21 @@ driver. Set `AI_DEV_BENCHMARK_AGENT_CONFIG` to an absolute JSON file with `basel
 argument arrays for that driver. The process starts in the disposable fixture and receives
 `AI_DEV_BENCHMARK_PROMPT` and `AI_DEV_BENCHMARK_VARIANT`. Keep the same prompt, model version,
 permissions and instrumentation on both sides. Enable ai-dev only for the candidate. Configure
-the requested client and any provider access outside the harness. The separate validator checks
-the edited function with held-out pricing and normalization cases.
+the requested client and any provider access outside the harness. The driver must return as soon
+as the client emits its first final response, with no retry, repair or cleanup after that response.
+Each variant checks the initial fixture inventory. The separate validator checks the inventory
+after the driver exits and then verifies held-out pricing and normalization cases. The only allowed
+fixture change is the contents of `src/pricing.py`. Keep driver logs and generated artifacts outside
+the fixture and use a separate checkout per benchmark invocation.
 
 Run both variants with `--client <client> --cache-state cold` and pass the resulting reports to
 `benchmark gate --require-reported-tokens`. The driver should record per-tool elapsed time and
 source reads from local client events in its own sanitized trial log, and emit counts and actual
 provider input/output usage through `AI_DEV_BENCHMARK_METRICS`. Derive selection metrics from
-fixture ground truth. Keep missing measurements unavailable and record pricing version, cached
-input and provider-specific usage separately if calculating cost. The supplied real-agent fixture
+fixture ground truth. The report counts trials that supplied command and file-read measurements,
+so default values remain distinguishable from observations. Emit token counts only from provider
+usage records. Reports distinguish complete,
+partial and unavailable provider usage, and token comparisons require complete measurements from
+both variants. A reported zero remains zero. Record pricing version, cached input and other
+provider-specific usage separately if calculating cost. The supplied real-agent fixture
 resets to a cold local state. A real-agent warm protocol and matched cost study are tracked in #133.

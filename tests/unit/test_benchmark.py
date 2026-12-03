@@ -164,6 +164,8 @@ def test_benchmark_primes_warm_trials_after_each_reset(tmp_path: Path) -> None:
         assert row["agent_visible_bytes"] == len(b"True\nverified")
         assert row["exit_codes"]["warmup"] == 0
     assert warm.summary["statistics"]["p95_seconds"] >= warm.summary["statistics"]["median_seconds"]
+    assert warm.summary["statistics"]["p95_warmup_seconds"] >= 0
+    assert cold.summary["statistics"]["p95_warmup_seconds"] is None
 
 
 def test_benchmark_does_not_measure_after_failed_warmup(tmp_path: Path) -> None:
@@ -293,6 +295,7 @@ def test_benchmark_keeps_missing_provider_usage_distinct_from_zero(
     stats = _statistics([trial])
     assert trial["provider_usage"] == usage
     assert stats["reported_token_trials"] == reported_trials
+    assert stats["command_count_trials"] == stats["file_read_trials"] == 0
     assert stats["median_reported_input_tokens"] == expected_input
     assert stats["median_reported_output_tokens"] == expected_output
 

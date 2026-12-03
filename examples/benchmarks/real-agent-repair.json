@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "name": "real-agent-repair",
-  "fixture_version": "1",
+  "fixture_version": "2",
   "working_directory": ".",
   "reset_command": [
     "python",

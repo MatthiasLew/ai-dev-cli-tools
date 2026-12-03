@@ -466,11 +466,14 @@ def _trial_row(
             preparation_seconds + execution.duration_seconds + validation.duration_seconds,
             3,
         ),
+        "reset_seconds": round(reset.duration_seconds, 3),
         "execution_seconds": round(execution.duration_seconds, 3),
+        "validation_seconds": round(validation.duration_seconds, 3),
         "time_to_actionable_result_seconds": (
             round(preparation_seconds + float(actionable), 3) if prepared else None
         ),
         "commands": int(commands),
+        "command_count_reported": "commands" in metrics,
         "validation_subprocesses": int(validation_subprocesses),
         "agent_visible_bytes": len(visible),
         "estimated_tokens": math.ceil(len(visible) / 4),
@@ -485,6 +488,7 @@ def _trial_row(
         ),
         "iterations": int(metrics.get("iterations", 1)),
         "files_read": int(metrics.get("files_read", 0)),
+        "file_reads_reported": "files_read" in metrics,
         "selection_precision": (
             round(min(true_positive_items, selected_items) / selected_items, 4)
             if precision_reported and selected_items
@@ -569,11 +573,18 @@ def _statistics(rows: list[dict[str, Any]]) -> dict[str, float | None]:
         samples = [row[key] for row in rows if row.get(key) is not None]
         return round(statistics.median(samples), 3) if samples else None
 
+    warmups = [row["warmup_seconds"] for row in rows if "warmup_seconds" in row]
     durations = values("duration_seconds")
     execution = values("execution_seconds")
     return {
         "median_seconds": round(statistics.median(durations), 3),
         "p95_seconds": _p95(durations),
+        "median_reset_seconds": round(statistics.median(values("reset_seconds")), 3),
+        "p95_reset_seconds": _p95(values("reset_seconds")),
+        "median_warmup_seconds": median_reported("warmup_seconds"),
+        "p95_warmup_seconds": _p95(warmups) if warmups else None,
+        "median_validation_seconds": round(statistics.median(values("validation_seconds")), 3),
+        "p95_validation_seconds": _p95(values("validation_seconds")),
         "median_execution_seconds": round(statistics.median(execution), 3),
         "p95_execution_seconds": _p95(execution),
         "duration_stdev_seconds": (
@@ -585,8 +596,10 @@ def _statistics(rows: list[dict[str, Any]]) -> dict[str, float | None]:
         "median_agent_visible_bytes": round(statistics.median(values("agent_visible_bytes")), 3),
         "median_estimated_tokens": round(statistics.median(values("estimated_tokens")), 3),
         "median_commands": round(statistics.median(values("commands")), 3),
+        "command_count_trials": sum(row["command_count_reported"] for row in rows),
         "median_iterations": round(statistics.median(values("iterations")), 3),
         "median_files_read": round(statistics.median(values("files_read")), 3),
+        "file_read_trials": sum(row["file_reads_reported"] for row in rows),
         "median_selection_precision": round(statistics.median(values("selection_precision")), 4),
         "median_selection_recall": round(statistics.median(values("selection_recall")), 4),
         "total_false_negative_items": round(sum(values("false_negative_items")), 3),
