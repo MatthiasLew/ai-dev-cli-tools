@@ -11,6 +11,7 @@ from ai_dev_tools.runners.benchmark import (
     METRICS_PREFIX,
     _execution_metrics,
     _load_spec,
+    _statistics,
     _trial_row,
     compare_benchmarks,
     gate_benchmarks,
@@ -268,3 +269,28 @@ def test_context_ack_oracle_rejects_acknowledged_empty_selection(tmp_path: Path)
 
     with pytest.raises(AssertionError):
         benchmark_mcp_context_ack.validate(evidence)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "usage", "reported_trials", "expected_input", "expected_output"),
+    [
+        ({}, "unavailable", 0, None, None),
+        ({"input_tokens": 45}, "partial", 0, 45, None),
+        ({"input_tokens": 0, "output_tokens": 0}, "provider_reported", 1, 0, 0),
+    ],
+)
+def test_benchmark_keeps_missing_provider_usage_distinct_from_zero(
+    tokens: dict[str, int],
+    usage: str,
+    reported_trials: int,
+    expected_input: int | None,
+    expected_output: int | None,
+) -> None:
+    command = CommandResult(["driver"], 0, "", "", 1.0)
+    execution = CommandResult(["driver"], 0, "", METRICS_PREFIX + json.dumps(tokens), 1.0)
+    trial = _trial_row(1, command, execution, command)
+    stats = _statistics([trial])
+    assert trial["provider_usage"] == usage
+    assert stats["reported_token_trials"] == reported_trials
+    assert stats["median_reported_input_tokens"] == expected_input
+    assert stats["median_reported_output_tokens"] == expected_output

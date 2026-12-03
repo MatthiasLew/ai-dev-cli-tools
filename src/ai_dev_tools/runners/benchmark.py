@@ -157,13 +157,24 @@ def compare_benchmarks(project_root: Path, baseline: Path, candidate: Path) -> R
         "median_files_read",
         "median_selection_precision",
         "median_selection_recall",
-        "median_reported_input_tokens",
-        "median_reported_output_tokens",
     )
     metrics = {
         key: _comparison(_stat_value(left_stats, key), _stat_value(right_stats, key))
         for key in metric_names
     }
+    for key in ("median_reported_input_tokens", "median_reported_output_tokens"):
+        baseline_usage = left_stats.get(key)
+        candidate_usage = right_stats.get(key)
+        metrics[key] = (
+            _comparison(float(baseline_usage), float(candidate_usage))
+            if (
+                left_stats.get("reported_token_trials") == len(left_summary["trials"])
+                and right_stats.get("reported_token_trials") == len(right_summary["trials"])
+                and isinstance(baseline_usage, (int, float))
+                and isinstance(candidate_usage, (int, float))
+            )
+            else dict.fromkeys(("baseline", "candidate", "absolute_change", "percent_change"))
+        )
     report.status = "success" if valid else "failed"
     report.summary = {
         "valid": valid,
@@ -267,10 +278,8 @@ def gate_benchmarks(
         ),
         "reported_token_regression": (
             all(
-                _percent_within(metrics[f"median_reported_{kind}_tokens"], max_token_regression)
-                and (
-                    metrics[f"median_reported_{kind}_tokens"]["baseline"] > 0
-                    or metrics[f"median_reported_{kind}_tokens"]["candidate"] == 0
+                _reported_usage_within(
+                    metrics[f"median_reported_{kind}_tokens"], max_token_regression
                 )
                 for kind in ("input", "output")
             )
@@ -455,14 +464,23 @@ def _trial_row(
             reset.duration_seconds + execution.duration_seconds + validation.duration_seconds,
             3,
         ),
+        "reset_seconds": round(reset.duration_seconds, 3),
         "execution_seconds": round(execution.duration_seconds, 3),
+        "validation_seconds": round(validation.duration_seconds, 3),
         "time_to_actionable_result_seconds": round(reset.duration_seconds + float(actionable), 3),
         "commands": int(commands),
         "validation_subprocesses": int(validation_subprocesses),
         "agent_visible_bytes": len(visible),
         "estimated_tokens": math.ceil(len(visible) / 4),
-        "reported_input_tokens": int(metrics.get("input_tokens", 0)),
-        "reported_output_tokens": int(metrics.get("output_tokens", 0)),
+        "reported_input_tokens": metrics.get("input_tokens"),
+        "reported_output_tokens": metrics.get("output_tokens"),
+        "provider_usage": (
+            "provider_reported"
+            if {"input_tokens", "output_tokens"} <= metrics.keys()
+            else "partial"
+            if {"input_tokens", "output_tokens"} & metrics.keys()
+            else "unavailable"
+        ),
         "iterations": int(metrics.get("iterations", 1)),
         "files_read": int(metrics.get("files_read", 0)),
         "selection_precision": (
@@ -541,15 +559,23 @@ def _execution_metrics(execution: CommandResult) -> tuple[dict[str, float | int]
     return metrics, visible
 
 
-def _statistics(rows: list[dict[str, Any]]) -> dict[str, float]:
+def _statistics(rows: list[dict[str, Any]]) -> dict[str, float | None]:
     def values(key: str) -> list[float]:
         return [float(row[key]) for row in rows]
+
+    def median_reported(key: str) -> float | None:
+        samples = [row[key] for row in rows if row[key] is not None]
+        return round(statistics.median(samples), 3) if samples else None
 
     durations = values("duration_seconds")
     execution = values("execution_seconds")
     return {
         "median_seconds": round(statistics.median(durations), 3),
         "p95_seconds": _p95(durations),
+        "median_reset_seconds": round(statistics.median(values("reset_seconds")), 3),
+        "p95_reset_seconds": _p95(values("reset_seconds")),
+        "median_validation_seconds": round(statistics.median(values("validation_seconds")), 3),
+        "p95_validation_seconds": _p95(values("validation_seconds")),
         "median_execution_seconds": round(statistics.median(execution), 3),
         "p95_execution_seconds": _p95(execution),
         "duration_stdev_seconds": (
@@ -567,20 +593,9 @@ def _statistics(rows: list[dict[str, Any]]) -> dict[str, float]:
         "median_selection_recall": round(statistics.median(values("selection_recall")), 4),
         "total_false_negative_items": round(sum(values("false_negative_items")), 3),
         "selection_metric_trials": round(sum(values("selection_metrics_reported")), 3),
-        "median_reported_input_tokens": round(
-            statistics.median(values("reported_input_tokens")), 3
-        ),
-        "median_reported_output_tokens": round(
-            statistics.median(values("reported_output_tokens")), 3
-        ),
-        "reported_token_trials": round(
-            sum(
-                1
-                for row in rows
-                if int(row["reported_input_tokens"]) > 0 or int(row["reported_output_tokens"]) > 0
-            ),
-            3,
-        ),
+        "median_reported_input_tokens": median_reported("reported_input_tokens"),
+        "median_reported_output_tokens": median_reported("reported_output_tokens"),
+        "reported_token_trials": sum(row["provider_usage"] == "provider_reported" for row in rows),
     }
 
 
@@ -606,6 +621,14 @@ def _comparison(baseline: float, candidate: float) -> dict[str, float | None]:
 def _percent_within(metric: dict[str, Any], maximum: float) -> bool:
     change = metric.get("percent_change")
     return change is None or (isinstance(change, (int, float)) and change <= maximum)
+
+
+def _reported_usage_within(metric: dict[str, float | None], maximum: float) -> bool:
+    baseline = metric["baseline"]
+    candidate = metric["candidate"]
+    if baseline is None or candidate is None:
+        return False
+    return _percent_within(metric, maximum) if baseline > 0 else candidate == 0
 
 
 def _minimum_reduction(metric: dict[str, Any], minimum: float) -> bool:
