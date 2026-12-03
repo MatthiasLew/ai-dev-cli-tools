@@ -41,6 +41,15 @@ def select_changed_checks(
             config_reason,
         )
     direct_changed_tests = [path for path in changed_files if _is_test_path(Path(path))]
+    if direct_changed_tests and len(direct_changed_tests) != len(changed_files):
+        return ChangedSelection(
+            "mixed_changes",
+            "low",
+            changed_files,
+            [],
+            [],
+            "Test and non-test files changed together. Running the full unit-test plan.",
+        )
     if direct_changed_tests:
         return ChangedSelection(
             "changed_test_direct",
