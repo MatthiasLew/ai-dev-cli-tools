@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +15,7 @@ from ai_dev_tools.runners.feedback_delta import (
     apply_feedback_delta,
     feedback_state_fingerprint,
 )
+from ai_dev_tools.runners.feedback_storage import feedback_file_lock, write_feedback_text
 from ai_dev_tools.runners.observations import update_observation_lifecycle
 from ai_dev_tools.security.secrets import mask_text
 
@@ -274,12 +274,8 @@ def _confidence(report: Report) -> str:
 
 def _write_session(root: Path, payload: dict[str, object]) -> Path:
     path = _session_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        mask_text(json.dumps(payload, indent=2, sort_keys=True) + "\n"), encoding="utf-8"
-    )
-    os.replace(temporary, path)
+    with feedback_file_lock(path):
+        write_feedback_text(path, mask_text(json.dumps(payload, indent=2, sort_keys=True) + "\n"))
     return path
 
 
