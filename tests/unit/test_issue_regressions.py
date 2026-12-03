@@ -222,3 +222,61 @@ def test_cancellable_process_timeout_and_cancel(tmp_path: Path, cancelled: bool)
 def test_cancellable_missing_command(tmp_path: Path) -> None:
     result = run_command([str(tmp_path / "missing-command")], tmp_path, cancel_event=Event())
     assert result.exit_code == 127
+
+
+@pytest.mark.parametrize("mutation", ["production", "move", "shared_fixture"])
+def test_mixed_diff_catches_the_same_failure_as_full_suite(tmp_path: Path, mutation: str) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    (tmp_path / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    source = tmp_path / "storage.py"
+    source.write_text("def save():\n    return True\n", encoding="utf-8")
+    fixture = tmp_path / "tests" / "conftest.py"
+    fixture.write_text(
+        "import pytest\nfrom storage import save\n\n"
+        "@pytest.fixture\ndef saved():\n    return save()\n",
+        encoding="utf-8",
+    )
+    relevant = tmp_path / "tests" / "test_storage.py"
+    relevant.write_text("def test_save(saved):\n    assert saved\n", encoding="utf-8")
+    unrelated = tmp_path / "tests" / "test_other.py"
+    unrelated.write_text("def test_other():\n    assert True\n", encoding="utf-8")
+    for command in (
+        ["git", "init"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    ):
+        assert run_command(command, tmp_path).exit_code == 0
+    assert run_check(tmp_path, mode="full", use_cache=False).status == "success"
+
+    unrelated.write_text("def test_other():\n    assert 1 == 1\n", encoding="utf-8")
+    if mutation == "shared_fixture":
+        fixture.write_text(
+            "import pytest\n\n@pytest.fixture\ndef saved():\n    return False\n", encoding="utf-8"
+        )
+    elif mutation == "move":
+        assert run_command(["git", "mv", "storage.py", "old_storage.py"], tmp_path).exit_code == 0
+        source.write_text("def save():\n    return False\n", encoding="utf-8")
+    else:
+        source.write_text("def save():\n    return False\n", encoding="utf-8")
+
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    assert full.exit_code == changed.exit_code == 1
+    assert full.summary["results"][0]["failed"] == changed.summary["results"][0]["failed"] == 1
+    analysis = changed.summary["changed_analysis"]
+    assert analysis["strategy"] == (
+        "configuration_change" if mutation == "shared_fixture" else "mixed_changes"
+    )
+    assert analysis["confidence"] == "low"
