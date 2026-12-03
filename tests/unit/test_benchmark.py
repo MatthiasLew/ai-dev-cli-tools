@@ -11,6 +11,7 @@ from ai_dev_tools.runners.benchmark import (
     METRICS_PREFIX,
     _execution_metrics,
     _load_spec,
+    _statistics,
     _trial_row,
     compare_benchmarks,
     gate_benchmarks,
@@ -268,3 +269,82 @@ def test_context_ack_oracle_rejects_acknowledged_empty_selection(tmp_path: Path)
 
     with pytest.raises(AssertionError):
         benchmark_mcp_context_ack.validate(evidence)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "usage", "reported_trials", "expected_input", "expected_output"),
+    [
+        ({}, "unavailable", 0, None, None),
+        ({"input_tokens": 45}, "partial", 0, 45, None),
+        ({"output_tokens": 9}, "partial", 0, None, 9),
+        ({"input_tokens": 0, "output_tokens": 0}, "provider_reported", 1, 0, 0),
+    ],
+)
+def test_benchmark_keeps_missing_provider_usage_distinct_from_zero(
+    tokens: dict[str, int],
+    usage: str,
+    reported_trials: int,
+    expected_input: int | None,
+    expected_output: int | None,
+) -> None:
+    command = CommandResult(["driver"], 0, "", "", 1.0)
+    execution = CommandResult(["driver"], 0, "", METRICS_PREFIX + json.dumps(tokens), 1.0)
+    trial = _trial_row(1, command, execution, command)
+    stats = _statistics([trial])
+    assert trial["provider_usage"] == usage
+    assert stats["reported_token_trials"] == reported_trials
+    assert stats["median_reported_input_tokens"] == expected_input
+    assert stats["median_reported_output_tokens"] == expected_output
+
+
+@pytest.mark.parametrize(
+    ("cache_state", "warmup_exit", "elapsed", "execution", "actionable"),
+    [("cold", 0, 4.0, 2.0, 1.5), ("warm", 0, 14.0, 2.0, 11.5), ("warm", 7, 11.0, 0.0, None)],
+)
+def test_benchmark_timing_includes_elapsed_warmup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cache_state: str,
+    warmup_exit: int,
+    elapsed: float,
+    execution: float,
+    actionable: float | None,
+) -> None:
+    suite = _suite(tmp_path)
+    spec = json.loads(suite.read_text(encoding="utf-8"))
+    spec.update(
+        reset_command=["reset"],
+        warmup_command=["warmup"],
+        validation_command=["validate"],
+        variants={"baseline": ["execute"], "ai-dev": ["execute"]},
+    )
+    suite.write_text(json.dumps(spec), encoding="utf-8")
+    results = {
+        "reset": CommandResult(["reset"], 0, "", "", 1.0),
+        "warmup": CommandResult(["warmup"], warmup_exit, "", "", 10.0),
+        "execute": CommandResult(
+            ["execute"], 0, "", METRICS_PREFIX + '{"actionable_seconds": 0.5}', 2.0
+        ),
+        "validate": CommandResult(["validate"], 0, "", "", 1.0),
+    }
+    calls = []
+
+    def run(command: list[str], _root: Path, _timeout: int) -> CommandResult:
+        calls.append(command[0])
+        return results[command[0]]
+
+    monkeypatch.setattr("ai_dev_tools.runners.benchmark.run_command", run)
+    report = run_benchmark(tmp_path, suite, "ai-dev", cache_state=cache_state, trials=1)
+    row = report.summary["trials"][0]
+    assert row["duration_seconds"] == report.summary["statistics"]["median_seconds"] == elapsed
+    assert report.summary["statistics"]["p95_seconds"] == elapsed
+    assert row["execution_seconds"] == execution
+    assert row["time_to_actionable_result_seconds"] == actionable
+    assert report.summary["statistics"]["median_time_to_actionable_result_seconds"] == actionable
+    assert calls == (
+        ["reset", "warmup"]
+        if warmup_exit
+        else ["reset", "warmup", "execute", "validate"]
+        if cache_state == "warm"
+        else ["reset", "execute", "validate"]
+    )
