@@ -366,3 +366,64 @@ def test_changed_python_support_file_runs_consumer_tests(
     selection = changed.summary["changed_analysis"]
     assert selection["strategy"] == "configuration_change"
     assert selection["fallback_reason"] == "Python test support file changed: tests/support.py"
+
+
+@pytest.mark.parametrize("location", ["worktree", "index", "upstream"])
+def test_moved_python_source_does_not_select_only_the_matching_test(
+    tmp_path: Path, location: str
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    (tmp_path / ".gitignore").write_text("__pycache__/\n", encoding="utf-8")
+    source = tmp_path / "pricing.py"
+    target = tmp_path / "rates.py"
+    source.write_text("def price():\n    return 10\n", encoding="utf-8")
+    (tests / "test_checkout.py").write_text(
+        "from importlib.util import find_spec\n\n"
+        "def test_checkout():\n    assert find_spec('pricing') is not None\n",
+        encoding="utf-8",
+    )
+    (tests / "test_rates.py").write_text("def test_rates():\n    assert True\n", encoding="utf-8")
+
+    def git(*args: str) -> None:
+        result = run_command(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "diff.renames=true",
+                *args,
+            ],
+            tmp_path,
+        )
+        assert result.exit_code == 0, result.combined_output
+
+    git("init")
+    git("add", ".")
+    git("commit", "-m", "fixture")
+    if location == "worktree":
+        source.rename(target)
+    else:
+        if location == "upstream":
+            git("branch", "baseline")
+            git("branch", "--set-upstream-to=baseline")
+        git("mv", source.name, target.name)
+        if location == "upstream":
+            git("commit", "-m", "move source")
+
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    assert changed.exit_code == full.exit_code == 1
+    assert changed.summary["results"][0]["failed"] == full.summary["results"][0]["failed"] == 1
+    selection = changed.summary["changed_analysis"]
+    assert selection["changed_files"] == ["pricing.py", "rates.py"]
+    assert selection["strategy"] == "configuration_change"
+    assert selection["fallback_reason"].startswith("Python source moved or removed: pricing.py")

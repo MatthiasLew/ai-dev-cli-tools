@@ -71,6 +71,16 @@ def select_changed_checks(
         )
     selected_tests = infer_tests_for_changed_files(settings.project_root, changed_files)
     if selected_tests:
+        for rel in changed_files:
+            if Path(rel).suffix.lower() == ".py" and not (settings.project_root / rel).is_file():
+                return ChangedSelection(
+                    "configuration_change",
+                    "low",
+                    changed_files,
+                    [],
+                    [],
+                    f"Python source moved or removed: {rel}. Running the full unit-test plan.",
+                )
         strategy: ChangedStrategy = "direct_test_match"
         return ChangedSelection(
             strategy,
@@ -117,20 +127,21 @@ def collect_changed_files(
         return []
     seen: dict[str, None] = {}
     commands = [
-        ["git", "diff", "--name-only", "-z"],
-        ["git", "diff", "--cached", "--name-only", "-z"],
+        ["git", "diff", "--name-status", "-z"],
+        ["git", "diff", "--cached", "--name-status", "-z"],
         ["git", "ls-files", "--others", "--exclude-standard", "-z"],
     ]
     upstream = command_runner(
         ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], root, 30
     )
     if upstream.exit_code == 0 and upstream.stdout.strip():
-        commands.append(["git", "diff", "--name-only", "-z", upstream.stdout.strip() + "...HEAD"])
+        commands.append(["git", "diff", "--name-status", "-z", upstream.stdout.strip() + "...HEAD"])
     for command in commands:
         result = command_runner(command, root, 30)
         if result.exit_code != 0:
             continue
-        for item in _split_nul(result.stdout):
+        paths = _diff_paths(result.stdout) if command[1] == "diff" else _split_nul(result.stdout)
+        for item in paths:
             if item:
                 seen[item] = None
     return sorted(seen)
@@ -325,6 +336,25 @@ def _add_existing(root: Path, selected: dict[str, None], rel: str) -> None:
     path = root / rel
     if path.exists() and path.is_file():
         selected[str(path.relative_to(root))] = None
+
+
+def _diff_paths(output: str) -> list[str]:
+    entries = iter(_split_nul(output))
+    paths: list[str] = []
+    for status in entries:
+        source = next(entries, "")
+        if status.startswith(("R", "C")):
+            # Keep the old import path for a moved Python source.
+            if (
+                status.startswith("R")
+                and Path(source).suffix.lower() == ".py"
+                and not _is_test_path(Path(source))
+            ):
+                paths.append(source)
+            paths.append(next(entries, ""))
+        else:
+            paths.append(source)
+    return paths
 
 
 def _split_nul(output: str) -> list[str]:

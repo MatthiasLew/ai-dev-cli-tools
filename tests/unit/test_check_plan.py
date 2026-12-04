@@ -166,13 +166,27 @@ def test_collect_changed_files_uses_nul_separated_git(monkeypatch, tmp_path: Pat
         if command[:3] == ["git", "rev-parse", "--show-toplevel"]:
             return CommandResult(command, 0, str(tmp_path), "", 0.01)
         if command[:2] == ["git", "diff"]:
-            return CommandResult(command, 0, "src/a file.py\0src/renamed.py\0", "", 0.01)
+            return CommandResult(
+                command,
+                0,
+                "M\0src/a file.py\0R100\0src/old name.py\0src/renamed.py\0"
+                "R100\0src/old.ts\0src/new.ts\0C100\0src/original.py\0src/copy.py\0",
+                "",
+                0.01,
+            )
         if command[:3] == ["git", "ls-files", "--others"]:
             return CommandResult(command, 0, "new file.py\0", "", 0.01)
         return CommandResult(command, 1, "", "no upstream", 0.01)
 
     monkeypatch.setattr(check, "run_command", fake_run)
-    assert collect_changed_files(tmp_path) == ["new file.py", "src/a file.py", "src/renamed.py"]
+    assert collect_changed_files(tmp_path) == [
+        "new file.py",
+        "src/a file.py",
+        "src/copy.py",
+        "src/new.ts",
+        "src/old name.py",
+        "src/renamed.py",
+    ]
 
 
 def test_collect_changed_files_does_not_escape_nested_project_root(
