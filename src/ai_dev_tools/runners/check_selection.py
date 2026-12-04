@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import ast
 import fnmatch
+import os
+import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
+from itertools import islice
 from pathlib import Path
 
 from ai_dev_tools.cache.graph import related_tests as graph_related_tests
@@ -16,6 +20,14 @@ from ai_dev_tools.cache.repository import (
 from ai_dev_tools.config import Settings
 from ai_dev_tools.runners.check_models import ChangedSelection, ChangedStrategy, CheckTask
 from ai_dev_tools.utils.subprocess import CommandResult, run_command
+
+_PYTHON_STATIC_IMPORT = re.compile(
+    r"^(?:from\s+([A-Za-z_][\w.]*)\s+import|import\s+([A-Za-z_][\w.]*))",
+    re.MULTILINE,
+)
+_MAX_TEST_PROBES = 64
+_MAX_LOADER_PROBES = 32
+_MAX_LOADER_BYTES = 64 * 1024
 
 
 def select_changed_checks(
@@ -81,6 +93,14 @@ def select_changed_checks(
                     [],
                     f"Python source moved or removed: {rel}. Running the full unit-test plan.",
                 )
+        if (
+            all(Path(path).suffix == ".py" for path in changed_files)
+            and all(Path(path).suffix == ".py" for path in selected_tests)
+            and not any(task.workspace for task in plan if task.category == "unit_tests")
+        ):
+            selected_tests = _include_python_loader_tests(
+                settings.project_root, changed_files, selected_tests
+            )
         strategy: ChangedStrategy = "direct_test_match"
         return ChangedSelection(
             strategy,
@@ -249,10 +269,115 @@ def _python_importing_tests(root: Path, source_path: Path) -> list[str]:
     }
     matches: list[str] = []
     for test_path in (root / "tests").rglob("test_*.py"):
-        text = test_path.read_text(encoding="utf-8", errors="replace")
+        resolved = _checkout_path(root, test_path)
+        if resolved is None:
+            continue
+        text = resolved.read_text(encoding="utf-8", errors="replace")
         if any(needle and needle in text for needle in needle_options):
             matches.append(str(test_path.relative_to(root)))
     return matches
+
+
+def _include_python_loader_tests(
+    root: Path, changed_files: list[str], initial_tests: list[str]
+) -> list[str]:
+    modules = {
+        ".".join(Path(path).with_suffix("").parts).removeprefix("src.") for path in changed_files
+    }
+    selected = set(initial_tests)
+    loader_targets: dict[Path, set[str]] = {}
+    for test in islice(_ordered_python_tests(root), _MAX_TEST_PROBES):
+        relative = str(test.relative_to(root))
+        if relative in selected:
+            continue
+        text = _read_python_probe(root, test)
+        if text and _test_imports_loader(
+            root, text.decode("utf-8", errors="replace"), modules, loader_targets
+        ):
+            selected.add(relative)
+    return sorted(selected)
+
+
+def _ordered_python_tests(root: Path) -> Iterator[Path]:
+    for directory, directories, files in os.walk(root / "tests"):
+        folder = Path(directory)
+        if _checkout_path(root, folder) is None:
+            directories.clear()
+            continue
+        directories.sort()
+        for name in sorted(fnmatch.filter(files, "test_*.py")):
+            yield folder / name
+
+
+def _test_imports_loader(
+    root: Path, test_text: str, targets: set[str], loader_targets: dict[Path, set[str]]
+) -> bool:
+    for match in _PYTHON_STATIC_IMPORT.finditer(test_text, 0, _MAX_LOADER_BYTES):
+        parts = (match[1] or match[2]).split(".")
+        if not all(part.isidentifier() for part in parts):
+            continue
+        relative = Path(*parts).with_suffix(".py")
+        for path in (root / relative, root / "src" / relative):
+            if path not in loader_targets:
+                if len(loader_targets) >= _MAX_LOADER_PROBES:
+                    continue
+                loader_targets[path] = _literal_python_loader_targets(root, path)
+            if targets & loader_targets[path]:
+                return True
+    return False
+
+
+def _checkout_path(root: Path, path: Path) -> Path | None:
+    try:
+        resolved = path.resolve(strict=True)
+        if resolved.is_relative_to(root.resolve()):
+            return resolved
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def _read_python_probe(root: Path, path: Path) -> bytes:
+    resolved = _checkout_path(root, path)
+    try:
+        if resolved is not None and resolved.is_file():
+            with resolved.open("rb") as source:
+                text = source.read(_MAX_LOADER_BYTES + 1)
+            if len(text) <= _MAX_LOADER_BYTES:
+                return text
+    except (OSError, RuntimeError):
+        pass
+    return b""
+
+
+def _literal_python_loader_targets(root: Path, path: Path) -> set[str]:
+    text = _read_python_probe(root, path)
+    if b"import_module" not in text:
+        return set()
+    try:
+        tree = ast.parse(text)
+    except (RuntimeError, SyntaxError, ValueError):
+        return set()
+
+    aliases = {
+        item.asname
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "importlib"
+        for item in node.names
+        if item.name == "import_module" and item.asname is not None
+    }
+    return {
+        node.args[0].value
+        for node in ast.walk(tree)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in aliases
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        )
+    }
 
 
 def _configured_changed_tests(settings: Settings, changed_files: list[str]) -> list[str]:

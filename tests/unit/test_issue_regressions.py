@@ -427,3 +427,45 @@ def test_moved_python_source_does_not_select_only_the_matching_test(
     assert selection["changed_files"] == ["pricing.py", "rates.py"]
     assert selection["strategy"] == "configuration_change"
     assert selection["fallback_reason"].startswith("Python source moved or removed: pricing.py")
+
+
+@pytest.mark.parametrize(("literal", "named_test"), [(True, True), (False, True), (True, False)])
+def test_changed_python_literal_import_alias_selects_the_consumer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, literal: bool, named_test: bool
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    (tmp_path / "pricing.py").write_text("def price():\n    return 11\n", encoding="utf-8")
+    target = "'pricing'" if literal else "name"
+    (tmp_path / "gateway.py").write_text(
+        "from importlib import import_module as resolve\n"
+        "name = 'pricing'\n"
+        f"def load():\n    return resolve({target})\n",
+        encoding="utf-8",
+    )
+    (tests / "test_checkout.py").write_text(
+        "from gateway import load\n\ndef test_checkout():\n    assert load().price() == 10\n",
+        encoding="utf-8",
+    )
+    if named_test:
+        (tests / "test_pricing.py").write_text(
+            "def test_decoy():\n    assert True\n", encoding="utf-8"
+        )
+    (tests / "test_other.py").write_text("def test_other():\n    assert True\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "ai_dev_tools.runners.check.collect_changed_files", lambda _root: ["pricing.py"]
+    )
+
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    selected = changed.summary["changed_analysis"]
+    if not named_test:
+        assert selected["strategy"] == "broad_fallback"
+        assert changed.exit_code == 1
+        return
+    assert selected["strategy"] == "direct_test_match"
+    expected = ["test_checkout.py", "test_pricing.py"] if literal else ["test_pricing.py"]
+    assert [Path(path).name for path in selected["selected_tests"]] == expected
+    assert changed.exit_code == int(literal)
