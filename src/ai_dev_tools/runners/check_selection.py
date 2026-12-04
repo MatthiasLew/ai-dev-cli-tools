@@ -285,7 +285,7 @@ def _include_python_loader_tests(
         ".".join(Path(path).with_suffix("").parts).removeprefix("src.") for path in changed_files
     }
     selected = set(initial_tests)
-    loader_targets: dict[Path, set[str]] = {}
+    loader_targets: dict[Path, set[str | None]] = {}
     for test in islice(_ordered_python_tests(root), _MAX_TEST_PROBES):
         relative = str(test.relative_to(root))
         if relative in selected:
@@ -310,7 +310,7 @@ def _ordered_python_tests(root: Path) -> Iterator[Path]:
 
 
 def _test_imports_loader(
-    root: Path, test_text: str, targets: set[str], loader_targets: dict[Path, set[str]]
+    root: Path, test_text: str, targets: set[str], loader_targets: dict[Path, set[str | None]]
 ) -> bool:
     for match in _PYTHON_STATIC_IMPORT.finditer(test_text, 0, _MAX_LOADER_BYTES):
         parts = (match[1] or match[2]).split(".")
@@ -321,8 +321,10 @@ def _test_imports_loader(
             if path not in loader_targets:
                 if len(loader_targets) >= _MAX_LOADER_PROBES:
                     continue
-                loader_targets[path] = _literal_python_loader_targets(root, path)
-            if targets & loader_targets[path]:
+                loader_targets[path] = _python_loader_targets(root, path)
+            matches = loader_targets[path]
+            # A variable can name any changed module. Include this loader's direct consumer.
+            if None in matches or targets & matches:
                 return True
     return False
 
@@ -350,7 +352,7 @@ def _read_python_probe(root: Path, path: Path) -> bytes:
     return b""
 
 
-def _literal_python_loader_targets(root: Path, path: Path) -> set[str]:
+def _python_loader_targets(root: Path, path: Path) -> set[str | None]:
     text = _read_python_probe(root, path)
     if b"import_module" not in text:
         return set()
@@ -366,18 +368,20 @@ def _literal_python_loader_targets(root: Path, path: Path) -> set[str]:
         for item in node.names
         if item.name == "import_module" and item.asname is not None
     }
-    return {
-        node.args[0].value
-        for node in ast.walk(tree)
+    targets: set[str | None] = set()
+    for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id in aliases
             and node.args
-            and isinstance(node.args[0], ast.Constant)
-            and isinstance(node.args[0].value, str)
-        )
-    }
+        ):
+            argument = node.args[0]
+            if isinstance(argument, ast.Name):
+                targets.add(None)
+            elif isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                targets.add(argument.value)
+    return targets
 
 
 def _configured_changed_tests(settings: Settings, changed_files: list[str]) -> list[str]:
