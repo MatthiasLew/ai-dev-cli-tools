@@ -4,6 +4,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
+CODEQL = ROOT / ".github" / "workflows" / "codeql.yml"
+CODEQL_PIN = "9b3254085494b55a0f7c4c2b3d2d52cc712ce370"
 DOCS = ROOT / ".github" / "workflows" / "docs.yml"
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 PUBLISH = ROOT / ".github" / "workflows" / "publish-pypi.yml"
@@ -62,7 +64,7 @@ REQUIRED_STEPS = [
 REQUIRED_AGENT_REPORT_TOKENS = [
     "security-events: write",
     "persist-credentials: false",
-    "github/codeql-action/upload-sarif@6f2ac81f5cd81fe351a197ba0b00d91d03cd2aee",
+    f"github/codeql-action/upload-sarif@{CODEQL_PIN}",
     "github.event.pull_request.head.repo.full_name == github.repository",
 ]
 
@@ -75,6 +77,10 @@ REQUIRED_PINNED_TOOLCHAIN_ACTIONS = [
 def main() -> int:
     errors: list[str] = []
     ci = _read(CI, errors)
+    codeql = _read(CODEQL, errors)
+    for action in ("init", "analyze"):
+        if f"github/codeql-action/{action}@{CODEQL_PIN}" not in codeql:
+            errors.append(f"missing pinned CodeQL action: {action}")
     docs = _read(DOCS, errors)
     release = _read(RELEASE, errors)
     publish = _read(PUBLISH, errors)
