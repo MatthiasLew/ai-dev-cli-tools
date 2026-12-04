@@ -429,9 +429,12 @@ def test_moved_python_source_does_not_select_only_the_matching_test(
     assert selection["fallback_reason"].startswith("Python source moved or removed: pricing.py")
 
 
-@pytest.mark.parametrize(("literal", "named_test"), [(True, True), (False, True), (True, False)])
-def test_changed_python_literal_import_alias_selects_the_consumer(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, literal: bool, named_test: bool
+@pytest.mark.parametrize(
+    ("target", "named_test"),
+    [("'pricing'", True), ("name", True), ("'pricing'", False), ("'rates'", True)],
+)
+def test_changed_python_import_alias_selects_the_consumer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str, named_test: bool
 ) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
@@ -439,7 +442,7 @@ def test_changed_python_literal_import_alias_selects_the_consumer(
         "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
     )
     (tmp_path / "pricing.py").write_text("def price():\n    return 11\n", encoding="utf-8")
-    target = "'pricing'" if literal else "name"
+    (tmp_path / "rates.py").write_text("def price():\n    return 10\n", encoding="utf-8")
     (tmp_path / "gateway.py").write_text(
         "from importlib import import_module as resolve\n"
         "name = 'pricing'\n"
@@ -466,6 +469,7 @@ def test_changed_python_literal_import_alias_selects_the_consumer(
         assert changed.exit_code == 1
         return
     assert selected["strategy"] == "direct_test_match"
-    expected = ["test_checkout.py", "test_pricing.py"] if literal else ["test_pricing.py"]
+    selects_consumer = target != "'rates'"
+    expected = ["test_checkout.py", "test_pricing.py"] if selects_consumer else ["test_pricing.py"]
     assert [Path(path).name for path in selected["selected_tests"]] == expected
-    assert changed.exit_code == int(literal)
+    assert changed.exit_code == int(selects_consumer)
