@@ -98,7 +98,7 @@ def select_changed_checks(
             and all(Path(path).suffix == ".py" for path in selected_tests)
             and not any(task.workspace for task in plan if task.category == "unit_tests")
         ):
-            selected_tests = _include_python_loader_tests(
+            selected_tests = _include_python_indirect_tests(
                 settings.project_root, changed_files, selected_tests
             )
         strategy: ChangedStrategy = "direct_test_match"
@@ -278,21 +278,21 @@ def _python_importing_tests(root: Path, source_path: Path) -> list[str]:
     return matches
 
 
-def _include_python_loader_tests(
+def _include_python_indirect_tests(
     root: Path, changed_files: list[str], initial_tests: list[str]
 ) -> list[str]:
     modules = {
         ".".join(Path(path).with_suffix("").parts).removeprefix("src.") for path in changed_files
     }
     selected = set(initial_tests)
-    loader_targets: dict[Path, set[str | None]] = {}
+    dependencies: dict[Path, set[str | None]] = {}
     for test in islice(_ordered_python_tests(root), _MAX_TEST_PROBES):
         relative = str(test.relative_to(root))
         if relative in selected:
             continue
         text = _read_python_probe(root, test)
-        if text and _test_imports_loader(
-            root, text.decode("utf-8", errors="replace"), modules, loader_targets
+        if text and _test_imports_python_dependency(
+            root, text.decode("utf-8", errors="replace"), modules, dependencies
         ):
             selected.add(relative)
     return sorted(selected)
@@ -309,8 +309,8 @@ def _ordered_python_tests(root: Path) -> Iterator[Path]:
             yield folder / name
 
 
-def _test_imports_loader(
-    root: Path, test_text: str, targets: set[str], loader_targets: dict[Path, set[str | None]]
+def _test_imports_python_dependency(
+    root: Path, test_text: str, targets: set[str], dependencies: dict[Path, set[str | None]]
 ) -> bool:
     for match in _PYTHON_STATIC_IMPORT.finditer(test_text, 0, _MAX_LOADER_BYTES):
         parts = (match[1] or match[2]).split(".")
@@ -318,11 +318,11 @@ def _test_imports_loader(
             continue
         relative = Path(*parts).with_suffix(".py")
         for path in (root / relative, root / "src" / relative):
-            if path not in loader_targets:
-                if len(loader_targets) >= _MAX_LOADER_PROBES:
+            if path not in dependencies:
+                if len(dependencies) >= _MAX_LOADER_PROBES:
                     continue
-                loader_targets[path] = _python_loader_targets(root, path)
-            matches = loader_targets[path]
+                dependencies[path] = _python_dependency_targets(root, path)
+            matches = dependencies[path]
             # A variable can name any changed module. Include this loader's direct consumer.
             if None in matches or targets & matches:
                 return True
@@ -352,9 +352,10 @@ def _read_python_probe(root: Path, path: Path) -> bytes:
     return b""
 
 
-def _python_loader_targets(root: Path, path: Path) -> set[str | None]:
+def _python_dependency_targets(root: Path, path: Path) -> set[str | None]:
     text = _read_python_probe(root, path)
-    if b"import_module" not in text:
+    is_test_helper = path.is_relative_to(root / "tests")
+    if not text or (not is_test_helper and b"import_module" not in text):
         return set()
     try:
         tree = ast.parse(text)
@@ -369,6 +370,14 @@ def _python_loader_targets(root: Path, path: Path) -> set[str | None]:
         if item.name == "import_module" and item.asname is not None
     }
     targets: set[str | None] = set()
+    if is_test_helper:
+        # Test helpers can re-export fixtures from local Python modules.
+        for statement in tree.body:
+            if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module:
+                targets.add(statement.module)
+                targets.update(f"{statement.module}.{item.name}" for item in statement.names)
+    if not aliases:
+        return targets
     for node in ast.walk(tree):
         if (
             isinstance(node, ast.Call)
