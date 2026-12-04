@@ -181,6 +181,13 @@ def _configuration_change_reason(changed_files: list[str]) -> str | None:
         normalized = path.as_posix()
         if path.name == "conftest.py" or "fixtures" in path.parts:
             return f"Shared test fixture changed: {rel}"
+        if (
+            path.suffix == ".py"
+            and "tests" in path.parts[:-1]
+            and not path.name.startswith("test_")
+            and not path.stem.endswith("_test")
+        ):
+            return f"Python test support file changed: {rel}"
         if normalized in broad_files or path.name in broad_files:
             return f"Project or test configuration changed: {rel}"
     return None

@@ -335,3 +335,34 @@ def test_mixed_diff_catches_the_same_failure_as_full_suite(tmp_path: Path, mutat
         "configuration_change" if mutation == "shared_fixture" else "mixed_changes"
     )
     assert analysis["confidence"] == "low"
+
+
+def test_changed_python_support_file_runs_consumer_tests(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    (tests / "__init__.py").touch()
+    (tests / "support.py").write_text("def total():\n    return 11\n", encoding="utf-8")
+    (tests / "test_checkout.py").write_text(
+        "from tests.support import total\n\ndef test_checkout():\n    assert total() == 10\n",
+        encoding="utf-8",
+    )
+    (tests / "test_unrelated.py").write_text(
+        "def test_unrelated():\n    assert True\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "ai_dev_tools.runners.check.collect_changed_files",
+        lambda _root: ["tests/support.py", "tests/test_unrelated.py"],
+    )
+
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    assert changed.exit_code == full.exit_code == 1
+    assert changed.summary["results"][0]["failed"] == full.summary["results"][0]["failed"] == 1
+    selection = changed.summary["changed_analysis"]
+    assert selection["strategy"] == "configuration_change"
+    assert selection["fallback_reason"] == "Python test support file changed: tests/support.py"
