@@ -410,17 +410,22 @@ def _tasks_for_mode(
         ]
         return fast_tasks or [task for task in plan if task.category == "unit_tests"][:1]
     broad_strategies = {"no_changes", "configuration_change", "mixed_changes"}
+    changed_categories = {"format", "lint", "typecheck", "unit_tests"}
     if changed is None or changed.strategy in broad_strategies:
-        return [
-            task for task in plan if task.category in {"format", "lint", "typecheck", "unit_tests"}
-        ]
+        return [task for task in plan if task.category in changed_categories]
     relevant_plan = _tasks_for_changed_workspaces(plan, changed.changed_files)
     if changed.strategy == "broad_fallback" or not changed.selected_commands:
-        return [
-            task
-            for task in relevant_plan
-            if task.category in {"format", "lint", "typecheck", "unit_tests"}
-        ]
+        if (
+            not any(task.category == "unit_tests" for task in relevant_plan)
+            and any(task.workspace and task.category == "unit_tests" for task in plan)
+            and any(
+                Path(path).suffix.lower() in _selection.CHANGED_SOURCE_SUFFIXES
+                for path in changed.changed_files
+            )
+        ):
+            # Shared source can affect workspaces even when none owns a runnable test.
+            relevant_plan = plan
+        return [task for task in relevant_plan if task.category in changed_categories]
     selected_commands = {tuple(command) for command in changed.selected_commands}
     selected_tasks = [
         task for task in relevant_plan if task.category in {"format", "lint", "typecheck"}
