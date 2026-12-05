@@ -473,3 +473,43 @@ def test_changed_python_import_alias_selects_the_consumer(
     expected = ["test_checkout.py", "test_pricing.py"] if selects_consumer else ["test_pricing.py"]
     assert [Path(path).name for path in selected["selected_tests"]] == expected
     assert changed.exit_code == int(selects_consumer)
+
+
+@pytest.mark.parametrize("import_from", ["module", "package", "unrelated"])
+def test_changed_python_fixture_reexport_through_test_helper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, import_from: str
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    fixture_source = "import pytest\n@pytest.fixture\ndef total():\n    return %d\n"
+    (shared / "pricing.py").write_text(fixture_source % 11, encoding="utf-8")
+    (shared / "shipping.py").write_text(fixture_source % 10, encoding="utf-8")
+    helper = {
+        "module": "from shared.pricing import total\n",
+        "package": "from shared import pricing\ntotal = pricing.total\n",
+        "unrelated": "from shared import shipping\ntotal = shipping.total\n",
+    }
+    (tests / "support.py").write_text(helper[import_from], encoding="utf-8")
+    (tests / "test_checkout.py").write_text(
+        "from tests.support import total\n\ndef test_checkout(total):\n    assert total == 10\n",
+        encoding="utf-8",
+    )
+    (tests / "test_pricing.py").write_text("def test_decoy():\n    assert True\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "ai_dev_tools.runners.check.collect_changed_files", lambda _root: ["shared/pricing.py"]
+    )
+
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    selected = changed.summary["changed_analysis"]
+    assert selected["strategy"] == "direct_test_match"
+    affected = import_from != "unrelated"
+    expected = ["test_checkout.py", "test_pricing.py"] if affected else ["test_pricing.py"]
+    assert [Path(path).name for path in selected["selected_tests"]] == expected
+    assert changed.exit_code == full.exit_code == int(affected)
