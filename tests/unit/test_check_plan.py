@@ -374,6 +374,38 @@ def test_changed_workspace_fallback_keeps_tests_for_unowned_source(
     } == workspaces
 
 
+@pytest.mark.parametrize("warm_index", [False, True])
+def test_changed_npm_fallback_adds_the_direct_importing_workspace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, warm_index: bool
+) -> None:
+    from ai_dev_tools.cache.repository import update_repository_index
+    from ai_dev_tools.runners import check
+
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    for name in ("tariffs", "orders", "catalog"):
+        workspace = tmp_path / "packages" / name
+        workspace.mkdir(parents=True)
+        (workspace / "package.json").write_text(
+            '{"scripts": {"test": "node --test"}}', encoding="utf-8"
+        )
+    changed = "packages/tariffs/fee.mjs"
+    (tmp_path / changed).write_text("export const fee = 10;", encoding="utf-8")
+    (tmp_path / "packages/orders/test.mjs").write_text(
+        "import { fee } from '../tariffs/fee.mjs';", encoding="utf-8"
+    )
+    if warm_index:
+        update_repository_index(tmp_path)
+    (tmp_path / changed).write_text("export const fee = 11;\n", encoding="utf-8")
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: [changed])
+
+    report = check.run_check(tmp_path, mode="changed", explain=True)
+    assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
+    assert {task["workspace"] for task in report.summary["selected_checks"]} == {
+        "packages/orders",
+        "packages/tariffs",
+    }
+
+
 def test_configured_mapping_accepts_a_directory_pattern(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from ai_dev_tools.runners import check
 
