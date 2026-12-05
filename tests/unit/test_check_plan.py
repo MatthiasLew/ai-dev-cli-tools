@@ -338,6 +338,42 @@ def test_changed_mode_selects_owning_workspace(monkeypatch, tmp_path: Path) -> N
     assert {item["workspace"] for item in selected} == {"packages/web"}
 
 
+@pytest.mark.parametrize(
+    ("paths", "strategy", "workspaces"),
+    [
+        (["shared/fee.mjs"], "broad_fallback", {"packages/api", "packages/web"}),
+        (["packages/web/src/component.ts"], "broad_fallback", {"packages/web"}),
+        (["docs/notes.md"], "broad_fallback", set()),
+        ([], "no_changes", {"packages/api", "packages/web"}),
+    ],
+)
+def test_changed_workspace_fallback_keeps_tests_for_unowned_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    paths: list[str],
+    strategy: str,
+    workspaces: set[str],
+) -> None:
+    from ai_dev_tools.runners import check
+
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    for name in ("api", "web"):
+        child = tmp_path / "packages" / name
+        child.mkdir(parents=True)
+        (child / "package.json").write_text(
+            '{"scripts": {"test": "node --test"}}', encoding="utf-8"
+        )
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: paths)
+
+    report = check.run_check(tmp_path, mode="changed", explain=True)
+    assert report.summary["changed_analysis"]["strategy"] == strategy
+    assert {
+        task["workspace"]
+        for task in report.summary["selected_checks"]
+        if task["category"] == "unit_tests"
+    } == workspaces
+
+
 def test_configured_mapping_accepts_a_directory_pattern(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from ai_dev_tools.runners import check
 

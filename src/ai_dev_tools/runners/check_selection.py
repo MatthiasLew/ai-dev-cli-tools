@@ -25,6 +25,8 @@ _PYTHON_STATIC_IMPORT = re.compile(
     r"^(?:from\s+([A-Za-z_][\w.]*)\s+import|import\s+([A-Za-z_][\w.]*))",
     re.MULTILINE,
 )
+_FOCUSED_TEST_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".php"}
+CHANGED_SOURCE_SUFFIXES = _FOCUSED_TEST_SUFFIXES | {".rs"}
 _MAX_TEST_PROBES = 64
 _MAX_LOADER_PROBES = 32
 _MAX_LOADER_BYTES = 64 * 1024
@@ -468,8 +470,7 @@ def _commands_for_selected_tests(
     commands: list[list[str]] = []
     if not selected_tests:
         return commands
-    supported = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".php"}
-    if any(Path(path).suffix.lower() not in supported for path in selected_tests):
+    if any(Path(path).suffix.lower() not in _FOCUSED_TEST_SUFFIXES for path in selected_tests):
         return [task.command for task in plan if task.category == "unit_tests"]
     if any(path.endswith(".py") for path in selected_tests):
         pytest_cmd = next((task.command for task in plan if task.name == "pytest"), None)
