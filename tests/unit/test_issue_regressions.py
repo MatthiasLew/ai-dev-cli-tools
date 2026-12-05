@@ -513,3 +513,45 @@ def test_changed_python_fixture_reexport_through_test_helper(
     expected = ["test_checkout.py", "test_pricing.py"] if affected else ["test_pricing.py"]
     assert [Path(path).name for path in selected["selected_tests"]] == expected
     assert changed.exit_code == full.exit_code == int(affected)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_changed_python_fixture_reexport_through_conftest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, nested: bool
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "__init__.py").touch()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    (tmp_path / "pricing.py").write_text(
+        "import pytest\n@pytest.fixture\ndef total():\n    return 11\n", encoding="utf-8"
+    )
+    (tests / "support.py").write_text("from pricing import total\n", encoding="utf-8")
+    scope = tests / "orders" if nested else tests
+    scope.mkdir(exist_ok=True)
+    (scope / "conftest.py").write_text("from tests.support import total\n", encoding="utf-8")
+    (scope / "test_checkout.py").write_text(
+        "def test_checkout(total):\n    assert total == 10\n", encoding="utf-8"
+    )
+    (tests / "test_pricing.py").write_text("def test_decoy():\n    assert True\n", encoding="utf-8")
+    if nested:
+        catalog = tests / "catalog"
+        catalog.mkdir()
+        (catalog / "test_unrelated.py").write_text(
+            "def test_other():\n    assert True\n", encoding="utf-8"
+        )
+    monkeypatch.setattr(
+        "ai_dev_tools.runners.check.collect_changed_files", lambda _root: ["pricing.py"]
+    )
+
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    analysis = changed.summary["changed_analysis"]
+    assert analysis["strategy"] == "direct_test_match"
+    assert {Path(path) for path in analysis["selected_tests"]} == {
+        (scope / "test_checkout.py").relative_to(tmp_path),
+        Path("tests/test_pricing.py"),
+    }
+    assert changed.exit_code == full.exit_code == 1

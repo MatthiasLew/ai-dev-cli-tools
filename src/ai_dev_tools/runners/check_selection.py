@@ -286,7 +286,8 @@ def _include_python_indirect_tests(
     }
     selected = set(initial_tests)
     dependencies: dict[Path, set[str | None]] = {}
-    for test in islice(_ordered_python_tests(root), _MAX_TEST_PROBES):
+    tests = list(islice(_ordered_python_tests(root), _MAX_TEST_PROBES))
+    for test in tests:
         relative = str(test.relative_to(root))
         if relative in selected:
             continue
@@ -295,7 +296,43 @@ def _include_python_indirect_tests(
             root, text.decode("utf-8", errors="replace"), modules, dependencies
         ):
             selected.add(relative)
+
+    # Leave the existing import pass first so conftest probes cannot displace its choices.
+    scopes: dict[Path, bool] = {}
+    for test in tests:
+        relative = str(test.relative_to(root))
+        if (
+            relative not in selected
+            and _checkout_path(root, test) is not None
+            and _affected_conftest(root, test, modules, dependencies, scopes)
+        ):
+            selected.add(relative)
     return sorted(selected)
+
+
+def _affected_conftest(
+    root: Path,
+    test: Path,
+    targets: set[str],
+    dependencies: dict[Path, set[str | None]],
+    scopes: dict[Path, bool],
+) -> bool:
+    tests = root / "tests"
+    for directory in reversed(test.parents):
+        if not directory.is_relative_to(tests):
+            continue
+        if directory not in scopes and len(scopes) < _MAX_LOADER_PROBES:
+            text = _read_python_probe(root, directory / "conftest.py")
+            scopes[directory] = bool(text) and _test_imports_python_dependency(
+                root,
+                text.decode("utf-8", errors="replace"),
+                targets,
+                dependencies,
+                test_helpers_only=True,
+            )
+        if scopes.get(directory):
+            return True
+    return False
 
 
 def _ordered_python_tests(root: Path) -> Iterator[Path]:
@@ -310,7 +347,12 @@ def _ordered_python_tests(root: Path) -> Iterator[Path]:
 
 
 def _test_imports_python_dependency(
-    root: Path, test_text: str, targets: set[str], dependencies: dict[Path, set[str | None]]
+    root: Path,
+    test_text: str,
+    targets: set[str],
+    dependencies: dict[Path, set[str | None]],
+    *,
+    test_helpers_only: bool = False,
 ) -> bool:
     for match in _PYTHON_STATIC_IMPORT.finditer(test_text, 0, _MAX_LOADER_BYTES):
         parts = (match[1] or match[2]).split(".")
@@ -318,13 +360,15 @@ def _test_imports_python_dependency(
             continue
         relative = Path(*parts).with_suffix(".py")
         for path in (root / relative, root / "src" / relative):
+            if test_helpers_only and not path.is_relative_to(root / "tests"):
+                continue
             if path not in dependencies:
                 if len(dependencies) >= _MAX_LOADER_PROBES:
                     continue
                 dependencies[path] = _python_dependency_targets(root, path)
             matches = dependencies[path]
             # A variable can name any changed module. Include this loader's direct consumer.
-            if None in matches or targets & matches:
+            if targets & matches or (not test_helpers_only and None in matches):
                 return True
     return False
 
