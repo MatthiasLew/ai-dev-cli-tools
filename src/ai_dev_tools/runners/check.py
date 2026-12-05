@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event
 
+from ai_dev_tools.cache.graph import JS_IMPORT_SUFFIXES, direct_importers
 from ai_dev_tools.cache.repository import update_repository_index
 from ai_dev_tools.cache.validation import (
     load_validation_result,
@@ -80,6 +81,30 @@ def run_check(
     stage_started = time.monotonic()
     changed_selection = select_changed_checks(settings, plan) if mode == "changed" else None
     tasks = _tasks_for_mode(plan, mode, changed_selection)
+    index = None
+    if changed_selection is not None and changed_selection.strategy == "broad_fallback":
+        other_npm_tests = [
+            task
+            for task in plan
+            if task.name == "npm test" and task.workspace and task not in tasks
+        ]
+        changed_js = [
+            path
+            for path in changed_selection.changed_files
+            if Path(path).suffix.lower() in JS_IMPORT_SUFFIXES
+        ]
+        if (
+            other_npm_tests
+            and changed_js
+            and any(task.name == "npm test" and task.workspace for task in tasks)
+        ):
+            index = update_repository_index(settings.project_root)
+            importers = direct_importers(index.get("graph"), changed_js)
+            dependent_tasks = _tasks_for_changed_workspaces(plan, importers)
+            tasks = sorted(
+                [*tasks, *(task for task in other_npm_tests if task in dependent_tasks)],
+                key=_task_order,
+            )
     timings["selection"] = _elapsed(stage_started)
     command = f"check --mode {mode}" + (" --explain" if explain else "")
     report = Report(command=command, project_root=settings.project_root)
@@ -151,7 +176,8 @@ def run_check(
         _write_check_reports(report, mode)
         return report
 
-    index = update_repository_index(settings.project_root)
+    if index is None:
+        index = update_repository_index(settings.project_root)
     entries = index.get("entries", [])
     selected_tasks = tasks
     cache_enabled = use_cache or resume
