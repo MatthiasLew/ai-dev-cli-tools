@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 CODEQL = ROOT / ".github" / "workflows" / "codeql.yml"
-CODEQL_PIN = "9b3254085494b55a0f7c4c2b3d2d52cc712ce370"
+CODEQL_PIN = "915412ff23e8b7659517e607487dbeae018f2934"
 DOCS = ROOT / ".github" / "workflows" / "docs.yml"
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 PUBLISH = ROOT / ".github" / "workflows" / "publish-pypi.yml"
