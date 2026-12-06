@@ -406,6 +406,49 @@ def test_changed_npm_fallback_adds_the_direct_importing_workspace(
     }
 
 
+def test_changed_npm_fallback_adds_local_package_dependents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ai_dev_tools.runners import check
+
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    manifests = {
+        "tariffs": '"name": "@local/tariffs"',
+        "orders": '"dependencies": {"@local/tariffs": "^1.0.0"}',
+        "catalog": '"devDependencies": {"@local/tariffs-extra": "*"}',
+        "remote": '"dependencies": {"@local/tariffs": "https://example.invalid/tariffs.tgz"}',
+    }
+    for name, manifest in manifests.items():
+        workspace = tmp_path / "packages" / name
+        workspace.mkdir(parents=True)
+        (workspace / "package.json").write_text(
+            '{"scripts": {"test": "node --test"}, ' + manifest + "}", encoding="utf-8"
+        )
+
+    changed = "packages/tariffs/fee.mjs"
+    (tmp_path / changed).write_text("export const fee = 11;", encoding="utf-8")
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: [changed])
+
+    cache_by_workspace: dict[str, bool] = {}
+
+    def run_logged(
+        task: check.CheckTask,
+        root: Path,
+        logs: Path,
+        entries: object,
+        use_cache: bool,
+        retry_flaky: int,
+        retry_infra: int,
+    ) -> CommandResult:
+        cache_by_workspace[task.workspace] = use_cache
+        return CommandResult(task.command, 0, "", "", 0.0)
+
+    monkeypatch.setattr(check, "_run_logged", run_logged)
+    report = check.run_check(tmp_path, mode="changed")
+    assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
+    assert cache_by_workspace == {"packages/orders": False, "packages/tariffs": True}
+
+
 def test_configured_mapping_accepts_a_directory_pattern(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from ai_dev_tools.runners import check
 
