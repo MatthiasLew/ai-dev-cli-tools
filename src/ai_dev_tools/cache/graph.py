@@ -5,6 +5,8 @@ import re
 from collections import deque
 from pathlib import Path
 
+JS_IMPORT_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs"}
+
 
 def build_impact_graph(
     root: Path,
@@ -23,7 +25,7 @@ def build_impact_graph(
         source = root / relative
         suffix = source.suffix.lower()
         file_text: str | None = None
-        if suffix in {".py", ".js", ".jsx", ".ts", ".tsx", ".rs", ".java", ".php"}:
+        if suffix in JS_IMPORT_SUFFIXES or suffix in {".py", ".rs", ".java", ".php"}:
             try:
                 file_text = source.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -54,6 +56,23 @@ def related_tests(graph: object, changed_files: list[str]) -> list[str]:
         ):
             selected.add(str(edge["to"]))
     return sorted(selected)
+
+
+def direct_importers(graph: object, changed_files: list[str]) -> list[str]:
+    if not isinstance(graph, list):
+        return []
+    changed = {path.replace(chr(92), "/") for path in changed_files}
+    return sorted(
+        {
+            edge["from"]
+            for edge in graph
+            if isinstance(edge, dict)
+            and edge.get("kind") == "import"
+            and isinstance(edge.get("from"), str)
+            and isinstance(edge.get("to"), str)
+            and edge["to"] in changed
+        }
+    )
 
 
 def shortest_reason_paths(
@@ -155,7 +174,7 @@ def _adjacency(graph: object) -> dict[str, list[tuple[str, str]]]:
 def _references(
     source: Path, relative: str, paths: set[str], *, text: str | None = None
 ) -> list[tuple[str, str]]:
-    if source.suffix.lower() not in {".py", ".js", ".jsx", ".ts", ".tsx", ".rs"}:
+    if source.suffix.lower() not in (JS_IMPORT_SUFFIXES | {".py", ".rs"}):
         return []
     if text is None:
         try:
@@ -164,7 +183,7 @@ def _references(
             return []
     if source.suffix.lower() == ".py":
         return _python_references(relative, text, paths)
-    if source.suffix.lower() in {".js", ".jsx", ".ts", ".tsx"}:
+    if source.suffix.lower() in JS_IMPORT_SUFFIXES:
         return _js_references(relative, text, paths)
     return _rust_references(relative, text, paths)
 

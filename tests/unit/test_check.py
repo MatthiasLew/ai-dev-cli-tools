@@ -75,7 +75,7 @@ def test_changed_mode_reports_mixed_change_fallback(monkeypatch, tmp_path: Path)
 
     def fake_run(command: list[str], root: Path, timeout_seconds: int = 300) -> CommandResult:
         if command[:2] == ["git", "diff"]:
-            return CommandResult(command, 0, "src/app.py\0", "", 0.01)
+            return CommandResult(command, 0, "M\0src/app.py\0", "", 0.01)
         if command[:3] == ["git", "ls-files", "--others"]:
             return CommandResult(command, 0, "tests/test_app.py\0", "", 0.01)
         if command[:3] == ["git", "rev-parse", "--show-toplevel"]:
