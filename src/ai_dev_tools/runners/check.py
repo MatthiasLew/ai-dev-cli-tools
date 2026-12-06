@@ -19,7 +19,7 @@ from ai_dev_tools.cache.validation import (
 )
 from ai_dev_tools.config import Settings, load_settings
 from ai_dev_tools.detectors.runtime import detect_runtime_requirements
-from ai_dev_tools.detectors.workspaces import detect_workspaces
+from ai_dev_tools.detectors.workspaces import detect_workspaces, npm_workspace_dependents
 from ai_dev_tools.models.report import Artifact, Issue, Report
 from ai_dev_tools.parsers.failures import classify_failure
 from ai_dev_tools.parsers.logs import parse_tool_output
@@ -82,6 +82,7 @@ def run_check(
     changed_selection = select_changed_checks(settings, plan) if mode == "changed" else None
     tasks = _tasks_for_mode(plan, mode, changed_selection)
     index = None
+    npm_dependents: set[str] = set()
     if changed_selection is not None and changed_selection.strategy == "broad_fallback":
         other_npm_tests = [
             task
@@ -101,8 +102,19 @@ def run_check(
             index = update_repository_index(settings.project_root)
             importers = direct_importers(index.get("graph"), changed_js)
             dependent_tasks = _tasks_for_changed_workspaces(plan, importers)
+            changed_workspaces = {
+                task.workspace for task in _tasks_for_changed_workspaces(plan, changed_js)
+            }
+            npm_dependents = npm_workspace_dependents(settings.project_root, changed_workspaces)
             tasks = sorted(
-                [*tasks, *(task for task in other_npm_tests if task in dependent_tasks)],
+                [
+                    *tasks,
+                    *(
+                        task
+                        for task in other_npm_tests
+                        if task in dependent_tasks or task.workspace in npm_dependents
+                    ),
+                ],
                 key=_task_order,
             )
     timings["selection"] = _elapsed(stage_started)
@@ -186,6 +198,7 @@ def run_check(
     ]
     resume_keys = load_resume_keys(settings.project_root, set(task_keys)) if resume else set()
     worker_count = max(1, min(jobs, len(selected_tasks)))
+    # A workspace-only cache key does not account for changes to a local npm dependency.
     scheduled = schedule_checks(
         selected_tasks,
         worker_count,
@@ -196,7 +209,8 @@ def run_check(
                 settings.project_root,
                 settings.logs_directory,
                 entries,
-                cache_enabled,
+                cache_enabled
+                and not (task.name == "npm test" and task.workspace in npm_dependents),
                 retry_flaky,
                 retry_infra,
                 cancel_event,
@@ -207,7 +221,8 @@ def run_check(
                 settings.project_root,
                 settings.logs_directory,
                 entries,
-                cache_enabled,
+                cache_enabled
+                and not (task.name == "npm test" and task.workspace in npm_dependents),
                 retry_flaky,
                 retry_infra,
             )
