@@ -449,6 +449,46 @@ def test_changed_npm_fallback_adds_local_package_dependents(
     assert cache_by_workspace == {"packages/orders": False, "packages/tariffs": True}
 
 
+def test_changed_cargo_fallback_runs_direct_path_consumer_without_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ai_dev_tools.runners import check
+
+    (tmp_path / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8"
+    )
+    for name in ("rates", "orders", "catalog"):
+        crate = tmp_path / "crates" / name
+        crate.mkdir(parents=True)
+        manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
+        if name == "orders":
+            manifest += '[dependencies]\npricing = {path = "../rates", package = "rates"}\n'
+        elif name == "catalog":
+            manifest += '[dependencies]\nrates = "1.0.0"\n'
+        (crate / "Cargo.toml").write_text(manifest, encoding="utf-8")
+
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: ["crates/rates/src/lib.rs"])
+    cache_by_workspace: dict[str, bool] = {}
+
+    def run_logged(
+        task: check.CheckTask,
+        root: Path,
+        logs: Path,
+        entries: object,
+        use_cache: bool,
+        retry_flaky: int,
+        retry_infra: int,
+    ) -> CommandResult:
+        if task.name == "cargo test":
+            cache_by_workspace[task.workspace] = use_cache
+        return CommandResult(task.command, 0, "", "", 0.0)
+
+    monkeypatch.setattr(check, "_run_logged", run_logged)
+    report = check.run_check(tmp_path, mode="changed")
+    assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
+    assert cache_by_workspace == {"crates/orders": False, "crates/rates": True}
+
+
 def test_configured_mapping_accepts_a_directory_pattern(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     from ai_dev_tools.runners import check
 

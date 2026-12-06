@@ -102,6 +102,33 @@ def npm_workspace_dependents(root: Path, changed_workspaces: set[str]) -> set[st
     }
 
 
+def cargo_path_dependents(
+    root: Path, changed_workspaces: set[str], candidates: set[str]
+) -> set[str]:
+    """Find direct Cargo consumers of changed local crates via declared paths."""
+    root = root.resolve()
+    changed = {root / workspace for workspace in changed_workspaces}
+    selected: set[str] = set()
+    for workspace in candidates:
+        crate_root = root / workspace
+        manifest = crate_root / "Cargo.toml"
+        if _ignored(root, manifest):
+            continue
+        dependencies = _toml(manifest).get("dependencies")
+        if not isinstance(dependencies, dict):
+            continue
+        for spec in dependencies.values():
+            path = spec.get("path") if isinstance(spec, dict) else None
+            if (
+                isinstance(path, str)
+                and path
+                and Path(os.path.normpath(crate_root / path)) in changed
+            ):
+                selected.add(workspace)
+                break
+    return selected
+
+
 def _npm_workspace_roots(root: Path) -> dict[Path, set[str]]:
     candidates: dict[Path, set[str]] = {}
     package = _json(root / "package.json")
