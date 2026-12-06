@@ -166,13 +166,27 @@ def test_collect_changed_files_uses_nul_separated_git(monkeypatch, tmp_path: Pat
         if command[:3] == ["git", "rev-parse", "--show-toplevel"]:
             return CommandResult(command, 0, str(tmp_path), "", 0.01)
         if command[:2] == ["git", "diff"]:
-            return CommandResult(command, 0, "src/a file.py\0src/renamed.py\0", "", 0.01)
+            return CommandResult(
+                command,
+                0,
+                "M\0src/a file.py\0R100\0src/old name.py\0src/renamed.py\0"
+                "R100\0src/old.ts\0src/new.ts\0C100\0src/original.py\0src/copy.py\0",
+                "",
+                0.01,
+            )
         if command[:3] == ["git", "ls-files", "--others"]:
             return CommandResult(command, 0, "new file.py\0", "", 0.01)
         return CommandResult(command, 1, "", "no upstream", 0.01)
 
     monkeypatch.setattr(check, "run_command", fake_run)
-    assert collect_changed_files(tmp_path) == ["new file.py", "src/a file.py", "src/renamed.py"]
+    assert collect_changed_files(tmp_path) == [
+        "new file.py",
+        "src/a file.py",
+        "src/copy.py",
+        "src/new.ts",
+        "src/old name.py",
+        "src/renamed.py",
+    ]
 
 
 def test_collect_changed_files_does_not_escape_nested_project_root(
@@ -322,6 +336,117 @@ def test_changed_mode_selects_owning_workspace(monkeypatch, tmp_path: Path) -> N
     assert isinstance(selected, list)
     assert selected
     assert {item["workspace"] for item in selected} == {"packages/web"}
+
+
+@pytest.mark.parametrize(
+    ("paths", "strategy", "workspaces"),
+    [
+        (["shared/fee.mjs"], "broad_fallback", {"packages/api", "packages/web"}),
+        (["packages/web/src/component.ts"], "broad_fallback", {"packages/web"}),
+        (["docs/notes.md"], "broad_fallback", set()),
+        ([], "no_changes", {"packages/api", "packages/web"}),
+    ],
+)
+def test_changed_workspace_fallback_keeps_tests_for_unowned_source(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    paths: list[str],
+    strategy: str,
+    workspaces: set[str],
+) -> None:
+    from ai_dev_tools.runners import check
+
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    for name in ("api", "web"):
+        child = tmp_path / "packages" / name
+        child.mkdir(parents=True)
+        (child / "package.json").write_text(
+            '{"scripts": {"test": "node --test"}}', encoding="utf-8"
+        )
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: paths)
+
+    report = check.run_check(tmp_path, mode="changed", explain=True)
+    assert report.summary["changed_analysis"]["strategy"] == strategy
+    assert {
+        task["workspace"]
+        for task in report.summary["selected_checks"]
+        if task["category"] == "unit_tests"
+    } == workspaces
+
+
+@pytest.mark.parametrize("warm_index", [False, True])
+def test_changed_npm_fallback_adds_the_direct_importing_workspace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, warm_index: bool
+) -> None:
+    from ai_dev_tools.cache.repository import update_repository_index
+    from ai_dev_tools.runners import check
+
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    for name in ("tariffs", "orders", "catalog"):
+        workspace = tmp_path / "packages" / name
+        workspace.mkdir(parents=True)
+        (workspace / "package.json").write_text(
+            '{"scripts": {"test": "node --test"}}', encoding="utf-8"
+        )
+    changed = "packages/tariffs/fee.mjs"
+    (tmp_path / changed).write_text("export const fee = 10;", encoding="utf-8")
+    (tmp_path / "packages/orders/test.mjs").write_text(
+        "import { fee } from '../tariffs/fee.mjs';", encoding="utf-8"
+    )
+    if warm_index:
+        update_repository_index(tmp_path)
+    (tmp_path / changed).write_text("export const fee = 11;\n", encoding="utf-8")
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: [changed])
+
+    report = check.run_check(tmp_path, mode="changed", explain=True)
+    assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
+    assert {task["workspace"] for task in report.summary["selected_checks"]} == {
+        "packages/orders",
+        "packages/tariffs",
+    }
+
+
+def test_changed_npm_fallback_adds_local_package_dependents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ai_dev_tools.runners import check
+
+    (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
+    manifests = {
+        "tariffs": '"name": "@local/tariffs"',
+        "orders": '"dependencies": {"@local/tariffs": "^1.0.0"}',
+        "catalog": '"devDependencies": {"@local/tariffs-extra": "*"}',
+        "remote": '"dependencies": {"@local/tariffs": "https://example.invalid/tariffs.tgz"}',
+    }
+    for name, manifest in manifests.items():
+        workspace = tmp_path / "packages" / name
+        workspace.mkdir(parents=True)
+        (workspace / "package.json").write_text(
+            '{"scripts": {"test": "node --test"}, ' + manifest + "}", encoding="utf-8"
+        )
+
+    changed = "packages/tariffs/fee.mjs"
+    (tmp_path / changed).write_text("export const fee = 11;", encoding="utf-8")
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: [changed])
+
+    cache_by_workspace: dict[str, bool] = {}
+
+    def run_logged(
+        task: check.CheckTask,
+        root: Path,
+        logs: Path,
+        entries: object,
+        use_cache: bool,
+        retry_flaky: int,
+        retry_infra: int,
+    ) -> CommandResult:
+        cache_by_workspace[task.workspace] = use_cache
+        return CommandResult(task.command, 0, "", "", 0.0)
+
+    monkeypatch.setattr(check, "_run_logged", run_logged)
+    report = check.run_check(tmp_path, mode="changed")
+    assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
+    assert cache_by_workspace == {"packages/orders": False, "packages/tariffs": True}
 
 
 def test_configured_mapping_accepts_a_directory_pattern(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]

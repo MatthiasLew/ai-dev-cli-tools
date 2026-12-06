@@ -62,7 +62,48 @@ def _add_manifest_roots(root: Path, candidates: dict[Path, set[str]]) -> None:
             candidates.setdefault(resolved, set()).add(_rel(root, path))
 
 
-def _add_declared_workspaces(root: Path, candidates: dict[Path, set[str]]) -> None:
+def npm_workspace_dependents(root: Path, changed_workspaces: set[str]) -> set[str]:
+    """Find direct dependencies on uniquely named, explicitly declared npm workspaces."""
+    npm_roots = _npm_workspace_roots(root)
+    manifests: dict[str, dict[str, object]] = {}
+    names: dict[str, list[str]] = {}
+    resolved_root = root.resolve()
+    for workspace in npm_roots:
+        manifest_path = workspace / "package.json"
+        try:
+            if not manifest_path.resolve().is_relative_to(resolved_root):
+                continue
+        except (OSError, RuntimeError):
+            continue
+        manifest = _json(manifest_path)
+        relative = _rel(root, workspace)
+        manifests[relative] = manifest
+        name = manifest.get("name")
+        if isinstance(name, str) and name:
+            names.setdefault(name, []).append(relative)
+
+    changed_names = {
+        name for name, roots in names.items() if len(roots) == 1 and roots[0] in changed_workspaces
+    }
+    return {
+        relative
+        for relative, manifest in manifests.items()
+        for field in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+        if isinstance(dependencies := manifest.get(field), dict)
+        and any(
+            name in changed_names
+            and isinstance(spec, str)
+            and spec
+            and ":" not in spec
+            and "/" not in spec
+            and chr(92) not in spec
+            for name, spec in dependencies.items()
+        )
+    }
+
+
+def _npm_workspace_roots(root: Path) -> dict[Path, set[str]]:
+    candidates: dict[Path, set[str]] = {}
     package = _json(root / "package.json")
     raw_workspaces = package.get("workspaces", [])
     if isinstance(raw_workspaces, dict):
@@ -71,6 +112,13 @@ def _add_declared_workspaces(root: Path, candidates: dict[Path, set[str]]) -> No
         for pattern in raw_workspaces:
             if isinstance(pattern, str):
                 _add_glob(root, pattern, "package.json#workspaces", candidates)
+
+    return candidates
+
+
+def _add_declared_workspaces(root: Path, candidates: dict[Path, set[str]]) -> None:
+    for path, sources in _npm_workspace_roots(root).items():
+        candidates.setdefault(path, set()).update(sources)
 
     pnpm = _text(root / "pnpm-workspace.yaml")
     for pattern in re.findall(r"^\s*-\s*['\"]?([^'\"#]+)", pnpm, re.MULTILINE):

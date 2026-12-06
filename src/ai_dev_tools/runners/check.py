@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event
 
+from ai_dev_tools.cache.graph import JS_IMPORT_SUFFIXES, direct_importers
 from ai_dev_tools.cache.repository import update_repository_index
 from ai_dev_tools.cache.validation import (
     load_validation_result,
@@ -18,7 +19,7 @@ from ai_dev_tools.cache.validation import (
 )
 from ai_dev_tools.config import Settings, load_settings
 from ai_dev_tools.detectors.runtime import detect_runtime_requirements
-from ai_dev_tools.detectors.workspaces import detect_workspaces
+from ai_dev_tools.detectors.workspaces import detect_workspaces, npm_workspace_dependents
 from ai_dev_tools.models.report import Artifact, Issue, Report
 from ai_dev_tools.parsers.failures import classify_failure
 from ai_dev_tools.parsers.logs import parse_tool_output
@@ -80,6 +81,42 @@ def run_check(
     stage_started = time.monotonic()
     changed_selection = select_changed_checks(settings, plan) if mode == "changed" else None
     tasks = _tasks_for_mode(plan, mode, changed_selection)
+    index = None
+    npm_dependents: set[str] = set()
+    if changed_selection is not None and changed_selection.strategy == "broad_fallback":
+        other_npm_tests = [
+            task
+            for task in plan
+            if task.name == "npm test" and task.workspace and task not in tasks
+        ]
+        changed_js = [
+            path
+            for path in changed_selection.changed_files
+            if Path(path).suffix.lower() in JS_IMPORT_SUFFIXES
+        ]
+        if (
+            other_npm_tests
+            and changed_js
+            and any(task.name == "npm test" and task.workspace for task in tasks)
+        ):
+            index = update_repository_index(settings.project_root)
+            importers = direct_importers(index.get("graph"), changed_js)
+            dependent_tasks = _tasks_for_changed_workspaces(plan, importers)
+            changed_workspaces = {
+                task.workspace for task in _tasks_for_changed_workspaces(plan, changed_js)
+            }
+            npm_dependents = npm_workspace_dependents(settings.project_root, changed_workspaces)
+            tasks = sorted(
+                [
+                    *tasks,
+                    *(
+                        task
+                        for task in other_npm_tests
+                        if task in dependent_tasks or task.workspace in npm_dependents
+                    ),
+                ],
+                key=_task_order,
+            )
     timings["selection"] = _elapsed(stage_started)
     command = f"check --mode {mode}" + (" --explain" if explain else "")
     report = Report(command=command, project_root=settings.project_root)
@@ -151,7 +188,8 @@ def run_check(
         _write_check_reports(report, mode)
         return report
 
-    index = update_repository_index(settings.project_root)
+    if index is None:
+        index = update_repository_index(settings.project_root)
     entries = index.get("entries", [])
     selected_tasks = tasks
     cache_enabled = use_cache or resume
@@ -160,6 +198,7 @@ def run_check(
     ]
     resume_keys = load_resume_keys(settings.project_root, set(task_keys)) if resume else set()
     worker_count = max(1, min(jobs, len(selected_tasks)))
+    # A workspace-only cache key does not account for changes to a local npm dependency.
     scheduled = schedule_checks(
         selected_tasks,
         worker_count,
@@ -170,7 +209,8 @@ def run_check(
                 settings.project_root,
                 settings.logs_directory,
                 entries,
-                cache_enabled,
+                cache_enabled
+                and not (task.name == "npm test" and task.workspace in npm_dependents),
                 retry_flaky,
                 retry_infra,
                 cancel_event,
@@ -181,7 +221,8 @@ def run_check(
                 settings.project_root,
                 settings.logs_directory,
                 entries,
-                cache_enabled,
+                cache_enabled
+                and not (task.name == "npm test" and task.workspace in npm_dependents),
                 retry_flaky,
                 retry_infra,
             )
@@ -410,17 +451,22 @@ def _tasks_for_mode(
         ]
         return fast_tasks or [task for task in plan if task.category == "unit_tests"][:1]
     broad_strategies = {"no_changes", "configuration_change", "mixed_changes"}
+    changed_categories = {"format", "lint", "typecheck", "unit_tests"}
     if changed is None or changed.strategy in broad_strategies:
-        return [
-            task for task in plan if task.category in {"format", "lint", "typecheck", "unit_tests"}
-        ]
+        return [task for task in plan if task.category in changed_categories]
     relevant_plan = _tasks_for_changed_workspaces(plan, changed.changed_files)
     if changed.strategy == "broad_fallback" or not changed.selected_commands:
-        return [
-            task
-            for task in relevant_plan
-            if task.category in {"format", "lint", "typecheck", "unit_tests"}
-        ]
+        if (
+            not any(task.category == "unit_tests" for task in relevant_plan)
+            and any(task.workspace and task.category == "unit_tests" for task in plan)
+            and any(
+                Path(path).suffix.lower() in _selection.CHANGED_SOURCE_SUFFIXES
+                for path in changed.changed_files
+            )
+        ):
+            # Shared source can affect workspaces even when none owns a runnable test.
+            relevant_plan = plan
+        return [task for task in relevant_plan if task.category in changed_categories]
     selected_commands = {tuple(command) for command in changed.selected_commands}
     selected_tasks = [
         task for task in relevant_plan if task.category in {"format", "lint", "typecheck"}

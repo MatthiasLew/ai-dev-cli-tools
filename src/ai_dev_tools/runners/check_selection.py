@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import ast
 import fnmatch
+import os
+import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
+from itertools import islice
 from pathlib import Path
 
 from ai_dev_tools.cache.graph import related_tests as graph_related_tests
@@ -16,6 +20,16 @@ from ai_dev_tools.cache.repository import (
 from ai_dev_tools.config import Settings
 from ai_dev_tools.runners.check_models import ChangedSelection, ChangedStrategy, CheckTask
 from ai_dev_tools.utils.subprocess import CommandResult, run_command
+
+_PYTHON_STATIC_IMPORT = re.compile(
+    r"^(?:from\s+([A-Za-z_][\w.]*)\s+import|import\s+([A-Za-z_][\w.]*))",
+    re.MULTILINE,
+)
+_FOCUSED_TEST_SUFFIXES = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".php"}
+CHANGED_SOURCE_SUFFIXES = _FOCUSED_TEST_SUFFIXES | {".rs"}
+_MAX_TEST_PROBES = 64
+_MAX_LOADER_PROBES = 32
+_MAX_LOADER_BYTES = 64 * 1024
 
 
 def select_changed_checks(
@@ -71,6 +85,24 @@ def select_changed_checks(
         )
     selected_tests = infer_tests_for_changed_files(settings.project_root, changed_files)
     if selected_tests:
+        for rel in changed_files:
+            if Path(rel).suffix.lower() == ".py" and not (settings.project_root / rel).is_file():
+                return ChangedSelection(
+                    "configuration_change",
+                    "low",
+                    changed_files,
+                    [],
+                    [],
+                    f"Python source moved or removed: {rel}. Running the full unit-test plan.",
+                )
+        if (
+            all(Path(path).suffix == ".py" for path in changed_files)
+            and all(Path(path).suffix == ".py" for path in selected_tests)
+            and not any(task.workspace for task in plan if task.category == "unit_tests")
+        ):
+            selected_tests = _include_python_indirect_tests(
+                settings.project_root, changed_files, selected_tests
+            )
         strategy: ChangedStrategy = "direct_test_match"
         return ChangedSelection(
             strategy,
@@ -117,20 +149,21 @@ def collect_changed_files(
         return []
     seen: dict[str, None] = {}
     commands = [
-        ["git", "diff", "--name-only", "-z"],
-        ["git", "diff", "--cached", "--name-only", "-z"],
+        ["git", "diff", "--name-status", "-z"],
+        ["git", "diff", "--cached", "--name-status", "-z"],
         ["git", "ls-files", "--others", "--exclude-standard", "-z"],
     ]
     upstream = command_runner(
         ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], root, 30
     )
     if upstream.exit_code == 0 and upstream.stdout.strip():
-        commands.append(["git", "diff", "--name-only", "-z", upstream.stdout.strip() + "...HEAD"])
+        commands.append(["git", "diff", "--name-status", "-z", upstream.stdout.strip() + "...HEAD"])
     for command in commands:
         result = command_runner(command, root, 30)
         if result.exit_code != 0:
             continue
-        for item in _split_nul(result.stdout):
+        paths = _diff_paths(result.stdout) if command[1] == "diff" else _split_nul(result.stdout)
+        for item in paths:
             if item:
                 seen[item] = None
     return sorted(seen)
@@ -181,6 +214,13 @@ def _configuration_change_reason(changed_files: list[str]) -> str | None:
         normalized = path.as_posix()
         if path.name == "conftest.py" or "fixtures" in path.parts:
             return f"Shared test fixture changed: {rel}"
+        if (
+            path.suffix == ".py"
+            and "tests" in path.parts[:-1]
+            and not path.name.startswith("test_")
+            and not path.stem.endswith("_test")
+        ):
+            return f"Python test support file changed: {rel}"
         if normalized in broad_files or path.name in broad_files:
             return f"Project or test configuration changed: {rel}"
     return None
@@ -231,10 +271,172 @@ def _python_importing_tests(root: Path, source_path: Path) -> list[str]:
     }
     matches: list[str] = []
     for test_path in (root / "tests").rglob("test_*.py"):
-        text = test_path.read_text(encoding="utf-8", errors="replace")
+        resolved = _checkout_path(root, test_path)
+        if resolved is None:
+            continue
+        text = resolved.read_text(encoding="utf-8", errors="replace")
         if any(needle and needle in text for needle in needle_options):
             matches.append(str(test_path.relative_to(root)))
     return matches
+
+
+def _include_python_indirect_tests(
+    root: Path, changed_files: list[str], initial_tests: list[str]
+) -> list[str]:
+    modules = {
+        ".".join(Path(path).with_suffix("").parts).removeprefix("src.") for path in changed_files
+    }
+    selected = set(initial_tests)
+    dependencies: dict[Path, set[str | None]] = {}
+    tests = list(islice(_ordered_python_tests(root), _MAX_TEST_PROBES))
+    for test in tests:
+        relative = str(test.relative_to(root))
+        if relative in selected:
+            continue
+        text = _read_python_probe(root, test)
+        if text and _test_imports_python_dependency(
+            root, text.decode("utf-8", errors="replace"), modules, dependencies
+        ):
+            selected.add(relative)
+
+    # Leave the existing import pass first so conftest probes cannot displace its choices.
+    scopes: dict[Path, bool] = {}
+    for test in tests:
+        relative = str(test.relative_to(root))
+        if (
+            relative not in selected
+            and _checkout_path(root, test) is not None
+            and _affected_conftest(root, test, modules, dependencies, scopes)
+        ):
+            selected.add(relative)
+    return sorted(selected)
+
+
+def _affected_conftest(
+    root: Path,
+    test: Path,
+    targets: set[str],
+    dependencies: dict[Path, set[str | None]],
+    scopes: dict[Path, bool],
+) -> bool:
+    tests = root / "tests"
+    for directory in reversed(test.parents):
+        if not directory.is_relative_to(tests):
+            continue
+        if directory not in scopes and len(scopes) < _MAX_LOADER_PROBES:
+            text = _read_python_probe(root, directory / "conftest.py")
+            scopes[directory] = bool(text) and _test_imports_python_dependency(
+                root,
+                text.decode("utf-8", errors="replace"),
+                targets,
+                dependencies,
+                test_helpers_only=True,
+            )
+        if scopes.get(directory):
+            return True
+    return False
+
+
+def _ordered_python_tests(root: Path) -> Iterator[Path]:
+    for directory, directories, files in os.walk(root / "tests"):
+        folder = Path(directory)
+        if _checkout_path(root, folder) is None:
+            directories.clear()
+            continue
+        directories.sort()
+        for name in sorted(fnmatch.filter(files, "test_*.py")):
+            yield folder / name
+
+
+def _test_imports_python_dependency(
+    root: Path,
+    test_text: str,
+    targets: set[str],
+    dependencies: dict[Path, set[str | None]],
+    *,
+    test_helpers_only: bool = False,
+) -> bool:
+    for match in _PYTHON_STATIC_IMPORT.finditer(test_text, 0, _MAX_LOADER_BYTES):
+        parts = (match[1] or match[2]).split(".")
+        if not all(part.isidentifier() for part in parts):
+            continue
+        relative = Path(*parts).with_suffix(".py")
+        for path in (root / relative, root / "src" / relative):
+            if test_helpers_only and not path.is_relative_to(root / "tests"):
+                continue
+            if path not in dependencies:
+                if len(dependencies) >= _MAX_LOADER_PROBES:
+                    continue
+                dependencies[path] = _python_dependency_targets(root, path)
+            matches = dependencies[path]
+            # A variable can name any changed module. Include this loader's direct consumer.
+            if targets & matches or (not test_helpers_only and None in matches):
+                return True
+    return False
+
+
+def _checkout_path(root: Path, path: Path) -> Path | None:
+    try:
+        resolved = path.resolve(strict=True)
+        if resolved.is_relative_to(root.resolve()):
+            return resolved
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def _read_python_probe(root: Path, path: Path) -> bytes:
+    resolved = _checkout_path(root, path)
+    try:
+        if resolved is not None and resolved.is_file():
+            with resolved.open("rb") as source:
+                text = source.read(_MAX_LOADER_BYTES + 1)
+            if len(text) <= _MAX_LOADER_BYTES:
+                return text
+    except (OSError, RuntimeError):
+        pass
+    return b""
+
+
+def _python_dependency_targets(root: Path, path: Path) -> set[str | None]:
+    text = _read_python_probe(root, path)
+    is_test_helper = path.is_relative_to(root / "tests")
+    if not text or (not is_test_helper and b"import_module" not in text):
+        return set()
+    try:
+        tree = ast.parse(text)
+    except (RuntimeError, SyntaxError, ValueError):
+        return set()
+
+    aliases = {
+        item.asname
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "importlib"
+        for item in node.names
+        if item.name == "import_module" and item.asname is not None
+    }
+    targets: set[str | None] = set()
+    if is_test_helper:
+        # Test helpers can re-export fixtures from local Python modules.
+        for statement in tree.body:
+            if isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module:
+                targets.add(statement.module)
+                targets.update(f"{statement.module}.{item.name}" for item in statement.names)
+    if not aliases:
+        return targets
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in aliases
+            and node.args
+        ):
+            argument = node.args[0]
+            if isinstance(argument, ast.Name):
+                targets.add(None)
+            elif isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                targets.add(argument.value)
+    return targets
 
 
 def _configured_changed_tests(settings: Settings, changed_files: list[str]) -> list[str]:
@@ -268,8 +470,7 @@ def _commands_for_selected_tests(
     commands: list[list[str]] = []
     if not selected_tests:
         return commands
-    supported = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".php"}
-    if any(Path(path).suffix.lower() not in supported for path in selected_tests):
+    if any(Path(path).suffix.lower() not in _FOCUSED_TEST_SUFFIXES for path in selected_tests):
         return [task.command for task in plan if task.category == "unit_tests"]
     if any(path.endswith(".py") for path in selected_tests):
         pytest_cmd = next((task.command for task in plan if task.name == "pytest"), None)
@@ -318,6 +519,25 @@ def _add_existing(root: Path, selected: dict[str, None], rel: str) -> None:
     path = root / rel
     if path.exists() and path.is_file():
         selected[str(path.relative_to(root))] = None
+
+
+def _diff_paths(output: str) -> list[str]:
+    entries = iter(_split_nul(output))
+    paths: list[str] = []
+    for status in entries:
+        source = next(entries, "")
+        if status.startswith(("R", "C")):
+            # Keep the old import path for a moved Python source.
+            if (
+                status.startswith("R")
+                and Path(source).suffix.lower() == ".py"
+                and not _is_test_path(Path(source))
+            ):
+                paths.append(source)
+            paths.append(next(entries, ""))
+        else:
+            paths.append(source)
+    return paths
 
 
 def _split_nul(output: str) -> list[str]:
