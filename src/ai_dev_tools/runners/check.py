@@ -125,12 +125,12 @@ def run_check(
         changed_rust = [
             path for path in changed_selection.changed_files if Path(path).suffix.lower() == ".rs"
         ]
-        other_cargo_tests = [
+        cargo_tests = [
             task
             for task in plan
-            if task.name == "cargo test" and task.workspace and task not in tasks
+            if task.name == "cargo test" and task.workspace
         ]
-        if changed_rust and other_cargo_tests:
+        if changed_rust and cargo_tests:
             changed_crates = {
                 task.workspace
                 for task in _tasks_for_changed_workspaces(plan, changed_rust)
@@ -140,12 +140,16 @@ def run_check(
                 cargo_dependents = cargo_path_dependents(
                     settings.project_root,
                     changed_crates,
-                    {task.workspace for task in other_cargo_tests},
+                    {task.workspace for task in cargo_tests},
                 )
                 tasks = sorted(
                     [
                         *tasks,
-                        *(task for task in other_cargo_tests if task.workspace in cargo_dependents),
+                        *(
+                            task
+                            for task in cargo_tests
+                            if task.workspace in cargo_dependents and task not in tasks
+                        ),
                     ],
                     key=_task_order,
                 )

@@ -105,10 +105,9 @@ def npm_workspace_dependents(root: Path, changed_workspaces: set[str]) -> set[st
 def cargo_path_dependents(
     root: Path, changed_workspaces: set[str], candidates: set[str]
 ) -> set[str]:
-    """Find direct Cargo consumers of changed local crates via declared paths."""
+    """Find transitive Cargo consumers via declared local dependency paths."""
     root = root.resolve()
-    changed = {root / workspace for workspace in changed_workspaces}
-    selected: set[str] = set()
+    consumers: dict[Path, set[str]] = {}
     for workspace in candidates:
         crate_root = root / workspace
         manifest = crate_root / "Cargo.toml"
@@ -119,13 +118,20 @@ def cargo_path_dependents(
             continue
         for spec in dependencies.values():
             path = spec.get("path") if isinstance(spec, dict) else None
-            if (
-                isinstance(path, str)
-                and path
-                and Path(os.path.normpath(crate_root / path)) in changed
-            ):
-                selected.add(workspace)
-                break
+            if isinstance(path, str) and path:
+                dependency = Path(os.path.normpath(crate_root / path))
+                consumers.setdefault(dependency, set()).add(workspace)
+
+    visited = {root / workspace for workspace in changed_workspaces}
+    pending = list(visited)
+    selected: set[str] = set()
+    while pending:
+        for workspace in consumers.get(pending.pop(), ()):
+            selected.add(workspace)
+            consumer = root / workspace
+            if consumer not in visited:
+                visited.add(consumer)
+                pending.append(consumer)
     return selected
 
 
