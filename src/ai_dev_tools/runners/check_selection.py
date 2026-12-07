@@ -357,9 +357,13 @@ def _test_imports_python_dependency(
     test_helpers_only: bool = False,
 ) -> bool:
     for match in _PYTHON_STATIC_IMPORT.finditer(test_text, 0, _MAX_LOADER_BYTES):
-        parts = (match[1] or match[2]).split(".")
+        module = match[1] or match[2]
+        parts = module.split(".")
         if not all(part.isidentifier() for part in parts):
             continue
+        # Conftest can define fixtures using a changed module directly.
+        if test_helpers_only and module in targets:
+            return True
         relative = Path(*parts).with_suffix(".py")
         for path in (root / relative, root / "src" / relative):
             if test_helpers_only and not path.is_relative_to(root / "tests"):
