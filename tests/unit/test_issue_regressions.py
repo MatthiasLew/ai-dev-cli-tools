@@ -516,8 +516,9 @@ def test_changed_python_fixture_reexport_through_test_helper(
 
 
 @pytest.mark.parametrize("nested", [False, True])
-def test_changed_python_fixture_reexport_through_conftest(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, nested: bool
+@pytest.mark.parametrize("direct", [False, True])
+def test_changed_python_fixture_dependency_through_conftest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, nested: bool, direct: bool
 ) -> None:
     tests = tmp_path / "tests"
     tests.mkdir()
@@ -525,13 +526,20 @@ def test_changed_python_fixture_reexport_through_conftest(
     (tmp_path / "pyproject.toml").write_text(
         "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
     )
-    (tmp_path / "pricing.py").write_text(
-        "import pytest\n@pytest.fixture\ndef total():\n    return 11\n", encoding="utf-8"
-    )
-    (tests / "support.py").write_text("from pricing import total\n", encoding="utf-8")
     scope = tests / "orders" if nested else tests
     scope.mkdir(exist_ok=True)
-    (scope / "conftest.py").write_text("from tests.support import total\n", encoding="utf-8")
+    if direct:
+        production = "def fee():\n    return 11\n"
+        conftest = (
+            "import pytest\nfrom pricing import fee\n\n"
+            "@pytest.fixture\ndef total():\n    return fee()\n"
+        )
+    else:
+        production = "import pytest\n@pytest.fixture\ndef total():\n    return 11\n"
+        (tests / "support.py").write_text("from pricing import total\n", encoding="utf-8")
+        conftest = "from tests.support import total\n"
+    (tmp_path / "pricing.py").write_text(production, encoding="utf-8")
+    (scope / "conftest.py").write_text(conftest, encoding="utf-8")
     (scope / "test_checkout.py").write_text(
         "def test_checkout(total):\n    assert total == 10\n", encoding="utf-8"
     )
