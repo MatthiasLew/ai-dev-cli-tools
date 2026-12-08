@@ -19,7 +19,11 @@ from ai_dev_tools.cache.validation import (
 )
 from ai_dev_tools.config import Settings, load_settings
 from ai_dev_tools.detectors.runtime import detect_runtime_requirements
-from ai_dev_tools.detectors.workspaces import detect_workspaces, npm_workspace_dependents
+from ai_dev_tools.detectors.workspaces import (
+    cargo_path_dependents,
+    detect_workspaces,
+    npm_workspace_dependents,
+)
 from ai_dev_tools.models.report import Artifact, Issue, Report
 from ai_dev_tools.parsers.failures import classify_failure
 from ai_dev_tools.parsers.logs import parse_tool_output
@@ -83,6 +87,7 @@ def run_check(
     tasks = _tasks_for_mode(plan, mode, changed_selection)
     index = None
     npm_dependents: set[str] = set()
+    cargo_dependents: set[str] = set()
     if changed_selection is not None and changed_selection.strategy == "broad_fallback":
         other_npm_tests = [
             task
@@ -117,6 +122,37 @@ def run_check(
                 ],
                 key=_task_order,
             )
+        changed_rust = [
+            path for path in changed_selection.changed_files if Path(path).suffix.lower() == ".rs"
+        ]
+        cargo_tests = [
+            task
+            for task in plan
+            if task.name == "cargo test" and task.workspace
+        ]
+        if changed_rust and cargo_tests:
+            changed_crates = {
+                task.workspace
+                for task in _tasks_for_changed_workspaces(plan, changed_rust)
+                if task.name == "cargo test" and task.workspace
+            }
+            if changed_crates:
+                cargo_dependents = cargo_path_dependents(
+                    settings.project_root,
+                    changed_crates,
+                    {task.workspace for task in cargo_tests},
+                )
+                tasks = sorted(
+                    [
+                        *tasks,
+                        *(
+                            task
+                            for task in cargo_tests
+                            if task.workspace in cargo_dependents and task not in tasks
+                        ),
+                    ],
+                    key=_task_order,
+                )
     timings["selection"] = _elapsed(stage_started)
     command = f"check --mode {mode}" + (" --explain" if explain else "")
     report = Report(command=command, project_root=settings.project_root)
@@ -198,7 +234,10 @@ def run_check(
     ]
     resume_keys = load_resume_keys(settings.project_root, set(task_keys)) if resume else set()
     worker_count = max(1, min(jobs, len(selected_tasks)))
-    # A workspace-only cache key does not account for changes to a local npm dependency.
+    # Workspace-only cache keys omit files in local dependencies.
+    uncached_tests = {("npm test", workspace) for workspace in npm_dependents} | {
+        ("cargo test", workspace) for workspace in cargo_dependents
+    }
     scheduled = schedule_checks(
         selected_tasks,
         worker_count,
@@ -209,8 +248,7 @@ def run_check(
                 settings.project_root,
                 settings.logs_directory,
                 entries,
-                cache_enabled
-                and not (task.name == "npm test" and task.workspace in npm_dependents),
+                cache_enabled and (task.name, task.workspace) not in uncached_tests,
                 retry_flaky,
                 retry_infra,
                 cancel_event,
@@ -221,8 +259,7 @@ def run_check(
                 settings.project_root,
                 settings.logs_directory,
                 entries,
-                cache_enabled
-                and not (task.name == "npm test" and task.workspace in npm_dependents),
+                cache_enabled and (task.name, task.workspace) not in uncached_tests,
                 retry_flaky,
                 retry_infra,
             )
