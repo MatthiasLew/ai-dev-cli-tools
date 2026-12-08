@@ -406,18 +406,25 @@ def test_changed_npm_fallback_adds_the_direct_importing_workspace(
     }
 
 
+@pytest.mark.parametrize("cycle", [False, True])
 def test_changed_npm_fallback_adds_local_package_dependents(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cycle: bool
 ) -> None:
     from ai_dev_tools.runners import check
 
     (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
     manifests = {
         "tariffs": '"name": "@local/tariffs"',
-        "orders": '"dependencies": {"@local/tariffs": "^1.0.0"}',
+        "orders": '"name": "@local/orders", "dependencies": {"@local/tariffs": "^1.0.0"}',
+        "checkout": '"name": "@local/checkout", "dependencies": {"@local/orders": "^1.0.0"}',
         "catalog": '"devDependencies": {"@local/tariffs-extra": "*"}',
         "remote": '"dependencies": {"@local/tariffs": "https://example.invalid/tariffs.tgz"}',
     }
+    if cycle:
+        manifests["orders"] = (
+            '"name": "@local/orders", '
+            '"dependencies": {"@local/tariffs": "^1.0.0", "@local/checkout": "^1.0.0"}'
+        )
     for name, manifest in manifests.items():
         workspace = tmp_path / "packages" / name
         workspace.mkdir(parents=True)
@@ -446,7 +453,11 @@ def test_changed_npm_fallback_adds_local_package_dependents(
     monkeypatch.setattr(check, "_run_logged", run_logged)
     report = check.run_check(tmp_path, mode="changed")
     assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
-    assert cache_by_workspace == {"packages/orders": False, "packages/tariffs": True}
+    assert cache_by_workspace == {
+        "packages/checkout": False,
+        "packages/orders": False,
+        "packages/tariffs": True,
+    }
 
 
 def test_changed_cargo_fallback_runs_transitive_path_consumers_without_cache(
