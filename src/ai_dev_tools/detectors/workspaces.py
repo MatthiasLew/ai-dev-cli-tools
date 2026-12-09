@@ -63,7 +63,7 @@ def _add_manifest_roots(root: Path, candidates: dict[Path, set[str]]) -> None:
 
 
 def npm_workspace_dependents(root: Path, changed_workspaces: set[str]) -> set[str]:
-    """Find direct dependencies on uniquely named, explicitly declared npm workspaces."""
+    """Find transitive dependents of uniquely named, explicitly declared npm workspaces."""
     npm_roots = _npm_workspace_roots(root)
     manifests: dict[str, dict[str, object]] = {}
     names: dict[str, list[str]] = {}
@@ -82,24 +82,79 @@ def npm_workspace_dependents(root: Path, changed_workspaces: set[str]) -> set[st
         if isinstance(name, str) and name:
             names.setdefault(name, []).append(relative)
 
-    changed_names = {
-        name for name, roots in names.items() if len(roots) == 1 and roots[0] in changed_workspaces
-    }
-    return {
-        relative
-        for relative, manifest in manifests.items()
-        for field in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-        if isinstance(dependencies := manifest.get(field), dict)
-        and any(
-            name in changed_names
-            and isinstance(spec, str)
-            and spec
-            and ":" not in spec
-            and "/" not in spec
-            and chr(92) not in spec
-            for name, spec in dependencies.items()
-        )
-    }
+    local_paths = {name: roots[0] for name, roots in names.items() if len(roots) == 1}
+    reverse_dependencies: dict[str, set[str]] = {}
+    for relative, manifest in manifests.items():
+        for field in (
+            "dependencies",
+            "devDependencies",
+            "optionalDependencies",
+            "peerDependencies",
+        ):
+            dependencies = manifest.get(field)
+            if not isinstance(dependencies, dict):
+                continue
+            for name, spec in dependencies.items():
+                if (
+                    name in local_paths
+                    and isinstance(spec, str)
+                    and spec
+                    and ":" not in spec
+                    and "/" not in spec
+                    and chr(92) not in spec
+                ):
+                    reverse_dependencies.setdefault(local_paths[name], set()).add(relative)
+
+    pending = list(changed_workspaces)
+    visited = set(changed_workspaces)
+    dependents: set[str] = set()
+    while pending:
+        consumers = reverse_dependencies.get(pending.pop(), set())
+        dependents.update(consumers)
+        pending.extend(consumers - visited)
+        visited.update(consumers)
+    return dependents
+
+
+def cargo_path_dependents(
+    root: Path, changed_workspaces: set[str], candidates: set[str]
+) -> set[str]:
+    """Find local Cargo consumers through normal and direct dev dependency paths."""
+    root = root.resolve()
+    changed = {root / workspace for workspace in changed_workspaces}
+    consumers: dict[Path, set[str]] = {}
+    selected: set[str] = set()
+    for workspace in candidates:
+        crate_root = root / workspace
+        manifest = crate_root / "Cargo.toml"
+        if _ignored(root, manifest):
+            continue
+        tables = _toml(manifest)
+        for section in ("dependencies", "dev-dependencies"):
+            dependencies = tables.get(section)
+            if not isinstance(dependencies, dict):
+                continue
+            for spec in dependencies.values():
+                path = spec.get("path") if isinstance(spec, dict) else None
+                if not isinstance(path, str) or not path:
+                    continue
+                dependency = Path(os.path.normpath(crate_root / path))
+                if section == "dependencies":
+                    consumers.setdefault(dependency, set()).add(workspace)
+                elif dependency in changed:
+                    # Dev dependencies affect this crate's tests only.
+                    selected.add(workspace)
+
+    visited = changed.copy()
+    pending = list(changed)
+    while pending:
+        for workspace in consumers.get(pending.pop(), ()):
+            selected.add(workspace)
+            consumer = root / workspace
+            if consumer not in visited:
+                visited.add(consumer)
+                pending.append(consumer)
+    return selected
 
 
 def _npm_workspace_roots(root: Path) -> dict[Path, set[str]]:
