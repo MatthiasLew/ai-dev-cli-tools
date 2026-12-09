@@ -460,20 +460,31 @@ def test_changed_npm_fallback_adds_local_package_dependents(
     }
 
 
-def test_changed_cargo_fallback_runs_transitive_path_consumers_without_cache(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("dependency_table", "expected"),
+    [
+        ("dependencies", {"crates/billing": False, "crates/orders": False, "crates/rates": True}),
+        ("dev-dependencies", {"crates/orders": False, "crates/rates": True}),
+    ],
+)
+def test_changed_cargo_fallback_runs_path_consumers_without_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dependency_table: str,
+    expected: dict[str, bool],
 ) -> None:
     from ai_dev_tools.runners import check
 
-    (tmp_path / "Cargo.toml").write_text(
-        '[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8"
-    )
+    (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\n', encoding="utf-8")
     for name in ("rates", "orders", "billing", "catalog"):
         crate = tmp_path / "crates" / name
         crate.mkdir(parents=True)
         manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\n'
         if name == "orders":
-            manifest += '[dependencies]\npricing = {path = "../rates", package = "rates"}\n'
+            manifest += (
+                f'[{dependency_table}]\n'
+                'pricing = {path = "../rates", package = "rates"}\n'
+            )
         elif name == "billing":
             manifest += '[dependencies]\norders = {path = "../orders"}\n'
         elif name == "catalog":
@@ -499,11 +510,7 @@ def test_changed_cargo_fallback_runs_transitive_path_consumers_without_cache(
     monkeypatch.setattr(check, "_run_logged", run_logged)
     report = check.run_check(tmp_path, mode="changed")
     assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
-    assert cache_by_workspace == {
-        "crates/billing": False,
-        "crates/orders": False,
-        "crates/rates": True,
-    }
+    assert cache_by_workspace == expected
 
 
 def test_configured_mapping_accepts_a_directory_pattern(monkeypatch, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]

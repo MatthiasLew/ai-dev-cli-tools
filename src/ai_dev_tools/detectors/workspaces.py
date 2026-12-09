@@ -119,26 +119,34 @@ def npm_workspace_dependents(root: Path, changed_workspaces: set[str]) -> set[st
 def cargo_path_dependents(
     root: Path, changed_workspaces: set[str], candidates: set[str]
 ) -> set[str]:
-    """Find transitive Cargo consumers via declared local dependency paths."""
+    """Find local Cargo consumers through normal and direct dev dependency paths."""
     root = root.resolve()
+    changed = {root / workspace for workspace in changed_workspaces}
     consumers: dict[Path, set[str]] = {}
+    selected: set[str] = set()
     for workspace in candidates:
         crate_root = root / workspace
         manifest = crate_root / "Cargo.toml"
         if _ignored(root, manifest):
             continue
-        dependencies = _toml(manifest).get("dependencies")
-        if not isinstance(dependencies, dict):
-            continue
-        for spec in dependencies.values():
-            path = spec.get("path") if isinstance(spec, dict) else None
-            if isinstance(path, str) and path:
+        tables = _toml(manifest)
+        for section in ("dependencies", "dev-dependencies"):
+            dependencies = tables.get(section)
+            if not isinstance(dependencies, dict):
+                continue
+            for spec in dependencies.values():
+                path = spec.get("path") if isinstance(spec, dict) else None
+                if not isinstance(path, str) or not path:
+                    continue
                 dependency = Path(os.path.normpath(crate_root / path))
-                consumers.setdefault(dependency, set()).add(workspace)
+                if section == "dependencies":
+                    consumers.setdefault(dependency, set()).add(workspace)
+                elif dependency in changed:
+                    # Dev dependencies affect this crate's tests only.
+                    selected.add(workspace)
 
-    visited = {root / workspace for workspace in changed_workspaces}
-    pending = list(visited)
-    selected: set[str] = set()
+    visited = changed.copy()
+    pending = list(changed)
     while pending:
         for workspace in consumers.get(pending.pop(), ()):
             selected.add(workspace)
