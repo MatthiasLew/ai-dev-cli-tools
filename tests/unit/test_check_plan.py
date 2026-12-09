@@ -375,14 +375,15 @@ def test_changed_workspace_fallback_keeps_tests_for_unowned_source(
 
 
 @pytest.mark.parametrize("warm_index", [False, True])
-def test_changed_npm_fallback_adds_the_direct_importing_workspace(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, warm_index: bool
+@pytest.mark.parametrize("transitive", [False, True])
+def test_changed_npm_fallback_runs_relative_importers_without_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, warm_index: bool, transitive: bool
 ) -> None:
     from ai_dev_tools.cache.repository import update_repository_index
     from ai_dev_tools.runners import check
 
     (tmp_path / "package.json").write_text('{"workspaces": ["packages/*"]}', encoding="utf-8")
-    for name in ("tariffs", "orders", "catalog"):
+    for name in ("tariffs", "orders", "checkout", "catalog"):
         workspace = tmp_path / "packages" / name
         workspace.mkdir(parents=True)
         (workspace / "package.json").write_text(
@@ -390,20 +391,39 @@ def test_changed_npm_fallback_adds_the_direct_importing_workspace(
         )
     changed = "packages/tariffs/fee.mjs"
     (tmp_path / changed).write_text("export const fee = 10;", encoding="utf-8")
-    (tmp_path / "packages/orders/test.mjs").write_text(
-        "import { fee } from '../tariffs/fee.mjs';", encoding="utf-8"
+    (tmp_path / "packages/orders/fee.mjs").write_text(
+        "export { fee } from '../tariffs/fee.mjs';", encoding="utf-8"
     )
+    if transitive:
+        (tmp_path / "packages/checkout/test.mjs").write_text(
+            "import { fee } from '../orders/fee.mjs';", encoding="utf-8"
+        )
     if warm_index:
         update_repository_index(tmp_path)
     (tmp_path / changed).write_text("export const fee = 11;\n", encoding="utf-8")
     monkeypatch.setattr(check, "collect_changed_files", lambda _root: [changed])
+    cache_by_workspace: dict[str, bool] = {}
 
-    report = check.run_check(tmp_path, mode="changed", explain=True)
+    def run_logged(
+        task: check.CheckTask,
+        root: Path,
+        logs: Path,
+        entries: object,
+        use_cache: bool,
+        retry_flaky: int,
+        retry_infra: int,
+    ) -> CommandResult:
+        if task.name == "npm test":
+            cache_by_workspace[task.workspace] = use_cache
+        return CommandResult(task.command, 0, "", "", 0.0)
+
+    monkeypatch.setattr(check, "_run_logged", run_logged)
+    report = check.run_check(tmp_path, mode="changed")
     assert report.summary["changed_analysis"]["strategy"] == "broad_fallback"
-    assert {task["workspace"] for task in report.summary["selected_checks"]} == {
-        "packages/orders",
-        "packages/tariffs",
-    }
+    expected = {"packages/tariffs": True, "packages/orders": False}
+    if transitive:
+        expected["packages/checkout"] = False
+    assert cache_by_workspace == expected
 
 
 @pytest.mark.parametrize("cycle", [False, True])

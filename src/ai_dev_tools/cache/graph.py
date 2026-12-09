@@ -58,21 +58,29 @@ def related_tests(graph: object, changed_files: list[str]) -> list[str]:
     return sorted(selected)
 
 
-def direct_importers(graph: object, changed_files: list[str]) -> list[str]:
+def transitive_importers(graph: object, changed_files: list[str]) -> list[str]:
     if not isinstance(graph, list):
         return []
-    changed = {path.replace(chr(92), "/") for path in changed_files}
-    return sorted(
-        {
-            edge["from"]
-            for edge in graph
-            if isinstance(edge, dict)
+    importers_by_target: dict[str, set[str]] = {}
+    for edge in graph:
+        if (
+            isinstance(edge, dict)
             and edge.get("kind") == "import"
             and isinstance(edge.get("from"), str)
             and isinstance(edge.get("to"), str)
-            and edge["to"] in changed
-        }
-    )
+        ):
+            importers_by_target.setdefault(edge["to"], set()).add(edge["from"])
+
+    visited = {path.replace(chr(92), "/") for path in changed_files}
+    pending = list(visited)
+    importers: set[str] = set()
+    while pending:
+        for importer in importers_by_target.get(pending.pop(), ()):
+            if importer not in visited:
+                visited.add(importer)
+                pending.append(importer)
+                importers.add(importer)
+    return sorted(importers)
 
 
 def shortest_reason_paths(

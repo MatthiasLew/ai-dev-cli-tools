@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event
 
-from ai_dev_tools.cache.graph import JS_IMPORT_SUFFIXES, direct_importers
+from ai_dev_tools.cache.graph import JS_IMPORT_SUFFIXES, transitive_importers
 from ai_dev_tools.cache.repository import update_repository_index
 from ai_dev_tools.cache.validation import (
     load_validation_result,
@@ -105,20 +105,21 @@ def run_check(
             and any(task.name == "npm test" and task.workspace for task in tasks)
         ):
             index = update_repository_index(settings.project_root)
-            importers = direct_importers(index.get("graph"), changed_js)
+            importers = transitive_importers(index.get("graph"), changed_js)
             dependent_tasks = _tasks_for_changed_workspaces(plan, importers)
             changed_workspaces = {
                 task.workspace for task in _tasks_for_changed_workspaces(plan, changed_js)
             }
             npm_dependents = npm_workspace_dependents(settings.project_root, changed_workspaces)
+            npm_dependents.update(
+                task.workspace
+                for task in dependent_tasks
+                if task.name == "npm test" and task.workspace not in changed_workspaces
+            )
             tasks = sorted(
                 [
                     *tasks,
-                    *(
-                        task
-                        for task in other_npm_tests
-                        if task in dependent_tasks or task.workspace in npm_dependents
-                    ),
+                    *(task for task in other_npm_tests if task.workspace in npm_dependents),
                 ],
                 key=_task_order,
             )
