@@ -3,6 +3,7 @@ from __future__ import annotations
 import posixpath
 import re
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
 
 JS_IMPORT_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs"}
@@ -58,7 +59,10 @@ def related_tests(graph: object, changed_files: list[str]) -> list[str]:
     return sorted(selected)
 
 
-def transitive_importers(graph: object, changed_files: list[str]) -> list[str]:
+def cross_workspace_importers(
+    graph: object, changed_files: list[str], workspace_for_path: Callable[[str], str]
+) -> list[str]:
+    """Find importers reached through at least one cross-workspace import."""
     if not isinstance(graph, list):
         return []
     importers_by_target: dict[str, set[str]] = {}
@@ -71,14 +75,20 @@ def transitive_importers(graph: object, changed_files: list[str]) -> list[str]:
         ):
             importers_by_target.setdefault(edge["to"], set()).add(edge["from"])
 
-    visited = {path.replace(chr(92), "/") for path in changed_files}
+    visited = {(path.replace(chr(92), "/"), False) for path in changed_files}
     pending = list(visited)
     importers: set[str] = set()
     while pending:
-        for importer in importers_by_target.get(pending.pop(), ()):
-            if importer not in visited:
-                visited.add(importer)
-                pending.append(importer)
+        target, crossed_workspace = pending.pop()
+        for importer in importers_by_target.get(target, ()):
+            cross_workspace = crossed_workspace or (
+                workspace_for_path(importer) != workspace_for_path(target)
+            )
+            state = (importer, cross_workspace)
+            if state not in visited:
+                visited.add(state)
+                pending.append(state)
+            if cross_workspace:
                 importers.add(importer)
     return sorted(importers)
 

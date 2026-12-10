@@ -376,8 +376,13 @@ def test_changed_workspace_fallback_keeps_tests_for_unowned_source(
 
 @pytest.mark.parametrize("warm_index", [False, True])
 @pytest.mark.parametrize("transitive", [False, True])
+@pytest.mark.parametrize("edited_importer", [False, True])
 def test_changed_npm_fallback_runs_relative_importers_without_cache(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, warm_index: bool, transitive: bool
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    warm_index: bool,
+    transitive: bool,
+    edited_importer: bool,
 ) -> None:
     from ai_dev_tools.cache.repository import update_repository_index
     from ai_dev_tools.runners import check
@@ -401,7 +406,14 @@ def test_changed_npm_fallback_runs_relative_importers_without_cache(
     if warm_index:
         update_repository_index(tmp_path)
     (tmp_path / changed).write_text("export const fee = 11;\n", encoding="utf-8")
-    monkeypatch.setattr(check, "collect_changed_files", lambda _root: [changed])
+    changed_files = [changed]
+    if edited_importer:
+        importer = "packages/orders/fee.mjs"
+        (tmp_path / importer).write_text(
+            "export { fee } from '../tariffs/fee.mjs'; // edited", encoding="utf-8"
+        )
+        changed_files.append(importer)
+    monkeypatch.setattr(check, "collect_changed_files", lambda _root: changed_files)
     cache_by_workspace: dict[str, bool] = {}
 
     def run_logged(

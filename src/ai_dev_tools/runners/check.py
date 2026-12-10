@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from threading import Event
 
-from ai_dev_tools.cache.graph import JS_IMPORT_SUFFIXES, transitive_importers
+from ai_dev_tools.cache.graph import JS_IMPORT_SUFFIXES, cross_workspace_importers
 from ai_dev_tools.cache.repository import update_repository_index
 from ai_dev_tools.cache.validation import (
     load_validation_result,
@@ -100,12 +100,16 @@ def run_check(
             if Path(path).suffix.lower() in JS_IMPORT_SUFFIXES
         ]
         if (
-            other_npm_tests
-            and changed_js
+            changed_js
             and any(task.name == "npm test" and task.workspace for task in tasks)
         ):
             index = update_repository_index(settings.project_root)
-            importers = transitive_importers(index.get("graph"), changed_js)
+            workspace_roots = _planned_workspace_roots(plan)
+            importers = cross_workspace_importers(
+                index.get("graph"),
+                changed_js,
+                lambda path: _workspace_for_path(path, workspace_roots),
+            )
             dependent_tasks = _tasks_for_changed_workspaces(plan, importers)
             changed_workspaces = {
                 task.workspace for task in _tasks_for_changed_workspaces(plan, changed_js)
@@ -114,7 +118,7 @@ def run_check(
             npm_dependents.update(
                 task.workspace
                 for task in dependent_tasks
-                if task.name == "npm test" and task.workspace not in changed_workspaces
+                if task.name == "npm test"
             )
             tasks = sorted(
                 [
@@ -749,24 +753,25 @@ def _task_order(task: CheckTask) -> tuple[int, str, str]:
 def _tasks_for_changed_workspaces(
     plan: list[CheckTask], changed_files: list[str]
 ) -> list[CheckTask]:
-    workspace_roots = sorted(
-        {task.workspace for task in plan if task.workspace},
-        key=len,
-        reverse=True,
-    )
-    selected: set[str] = set()
-    for path in changed_files:
-        normalized = path.replace(chr(92), "/").strip("/")
-        owner = next(
-            (
-                root
-                for root in workspace_roots
-                if normalized == root or normalized.startswith(root + "/")
-            ),
-            "",
-        )
-        selected.add(owner)
+    workspace_roots = _planned_workspace_roots(plan)
+    selected = {_workspace_for_path(path, workspace_roots) for path in changed_files}
     return [task for task in plan if task.workspace in selected]
+
+
+def _planned_workspace_roots(plan: list[CheckTask]) -> list[str]:
+    return sorted({task.workspace for task in plan if task.workspace}, key=len, reverse=True)
+
+
+def _workspace_for_path(path: str, workspace_roots: list[str]) -> str:
+    normalized = path.replace(chr(92), "/").strip("/")
+    return next(
+        (
+            root
+            for root in workspace_roots
+            if normalized == root or normalized.startswith(root + "/")
+        ),
+        "",
+    )
 
 
 def _workspace_for_command(plan: list[CheckTask], command: list[str]) -> str:
