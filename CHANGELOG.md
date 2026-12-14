@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Add optional `test-quality` planning from an explicit local JSON behavior contract, with
-  assertion and missing-case guidance. It does not execute tests or change `check`.
+  assertion and missing-case guidance plus an editable pytest template. It does not execute
+  tests or change `check`.
 
 - Document the first optional NEW-003 test-quality trial against a real CLI regression (#174), plus PDF layout and final-save recovery comparisons; no runtime change.
 

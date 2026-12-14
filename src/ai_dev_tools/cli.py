@@ -58,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     quality = sub.add_parser("test-quality", help="Plan tests from an explicit JSON contract")
     quality.add_argument("contract", type=Path, help="Local UTF-8 JSON file")
+    quality.add_argument("--format", choices=["plan", "pytest"], default="plan")
 
     check = sub.add_parser("check")
     check.add_argument("--mode", choices=["fast", "changed", "full"], default="fast")
@@ -383,7 +384,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(_normalize_global_flags(argv))
     if args.command == "test-quality":
-        from ai_dev_tools.runners.test_quality import ContractError, load_contract, render_plan
+        from ai_dev_tools.runners.test_quality import (
+            ContractError,
+            load_contract,
+            render_plan,
+            render_pytest,
+        )
+
+        if args.json and args.format == "pytest":
+            print(
+                json.dumps(
+                    {"status": "invalid_format", "error": "Choose --json or --format pytest"}
+                )
+            )
+            return EXIT_USAGE
 
         try:
             plan = load_contract(args.contract)
@@ -394,7 +408,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"test-quality: {exc}", file=sys.stderr)
             return EXIT_USAGE
         if not args.quiet or args.json:
-            print(json.dumps(plan, sort_keys=True) if args.json else render_plan(plan))
+            if args.json:
+                print(json.dumps(plan, sort_keys=True))
+            elif args.format == "pytest":
+                print(render_pytest(plan), end="")
+            else:
+                print(render_plan(plan))
         return EXIT_SUCCESS
     if args.command == "context" and args.context_command == "build":
         from ai_dev_tools.context.tokens import CATEGORIES, parse_token_budgets

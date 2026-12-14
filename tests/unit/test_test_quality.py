@@ -1,3 +1,4 @@
+import ast
 import json
 from pathlib import Path
 
@@ -75,3 +76,38 @@ def test_missing_contract(tmp_path: Path, capsys) -> None:
     output = capsys.readouterr()
     assert not output.out
     assert "readable regular file" in output.err
+
+
+def test_pytest_template_is_syntax_valid_and_user_strings_stay_in_data(
+    tmp_path: Path, capsys
+) -> None:
+    marker = '"""\\nimport untrusted_marker\\n#'
+    contract = _write(
+        tmp_path / "contract.json",
+        [
+            {"name": marker, "kind": "normal", "input": marker, "expected": None},
+            {"name": "error", "kind": "error", "input": -1, "expected_error": "invalid value"},
+        ],
+    )
+    assert main(["test-quality", str(contract), "--format", "pytest"]) == 0
+    template = capsys.readouterr().out
+    tree = ast.parse(template)
+    imports = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    assert imports == {"json", "pytest"}
+    assignment = next(node for node in tree.body if isinstance(node, ast.Assign))
+    assert isinstance(assignment.value, ast.Call)
+    literal = assignment.value.args[0]
+    assert isinstance(literal, ast.Constant)
+    cases = json.loads(literal.value)
+    assert cases[0]["name"] == cases[0]["input"] == marker
+    assert cases[1]["expected_error"] == "invalid value"
+    assert "pytest.raises(expected_type)" in template
+    assert "TODO: map expected_error" in template
+    assert "skip(" not in template
+    assert main(["--json", "test-quality", str(contract), "--format", "pytest"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "invalid_format"

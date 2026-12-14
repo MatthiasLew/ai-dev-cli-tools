@@ -137,3 +137,45 @@ def render_plan(plan: dict[str, Any]) -> str:
         )
     lines.extend(f"Suggested: {suggestion}" for suggestion in plan["suggestions"])
     return "\n".join(lines)
+
+
+def render_pytest(plan: dict[str, Any]) -> str:
+    """Render fixed pytest code with the user contract inserted only as JSON data."""
+    serialized = json.dumps(plan["cases"], ensure_ascii=True, sort_keys=True)
+    literal_lines = "\n".join(
+        f"    {serialized[i : i + 72]!r}" for i in range(0, len(serialized), 72)
+    )
+    return (
+        """\
+# Generated template: adapt the two functions before running these tests.
+import json
+
+import pytest
+
+_CASES = json.loads(
+"""
+        + literal_lines
+        + """
+)
+
+
+def invoke_subject(input_data):
+    pytest.fail("TODO: adapt invoke_subject to call the real implementation")
+
+
+def expected_error_type(description):
+    pytest.fail("TODO: map expected_error to a specific documented exception type")
+
+
+@pytest.mark.parametrize("case", _CASES, ids=[case["name"] for case in _CASES])
+def test_contract(case):
+    if case["kind"] == "error":
+        expected_type = expected_error_type(case["expected_error"])
+        if expected_type in (Exception, BaseException):
+            pytest.fail("Use a specific documented exception, not Exception/BaseException")
+        with pytest.raises(expected_type):
+            invoke_subject(case["input"])
+    else:
+        assert invoke_subject(case["input"]) == case["expected"]
+"""
+    )
