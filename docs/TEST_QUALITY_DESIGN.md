@@ -1,6 +1,6 @@
 # Optional test-quality evaluation (NEW-003)
 
-Status: proposal only. The existing check flow and CLI are unchanged.
+Status: the optional [contract-to-plan CLI](TEST_QUALITY.md) is available in this branch. The existing check flow is unchanged; the mutation experiment below remains a proposal.
 
 First evidence: [write-report regression trial (#174)](TEST_QUALITY_TRIAL_174.md); [PDF layout and final-save recovery](TEST_QUALITY_TRIALS_PDF_FDS.md).
 

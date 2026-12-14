@@ -56,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     map_parser.add_argument("--max-files", type=int, default=500)
     map_parser.add_argument("--max-depth", type=int, default=6)
 
+    quality = sub.add_parser("test-quality", help="Plan tests from an explicit JSON contract")
+    quality.add_argument("contract", type=Path, help="Local UTF-8 JSON file")
+
     check = sub.add_parser("check")
     check.add_argument("--mode", choices=["fast", "changed", "full"], default="fast")
     check.add_argument("--jobs", type=int, default=1)
@@ -379,6 +382,20 @@ def main(argv: list[str] | None = None) -> int:
     command_started = time.monotonic()
     parser = build_parser()
     args = parser.parse_args(_normalize_global_flags(argv))
+    if args.command == "test-quality":
+        from ai_dev_tools.runners.test_quality import ContractError, load_contract, render_plan
+
+        try:
+            plan = load_contract(args.contract)
+        except ContractError as exc:
+            if args.json:
+                print(json.dumps({"status": "invalid_contract", "error": str(exc)}))
+            else:
+                print(f"test-quality: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        if not args.quiet or args.json:
+            print(json.dumps(plan, sort_keys=True) if args.json else render_plan(plan))
+        return EXIT_SUCCESS
     if args.command == "context" and args.context_command == "build":
         from ai_dev_tools.context.tokens import CATEGORIES, parse_token_budgets
 
