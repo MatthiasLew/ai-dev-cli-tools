@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add read-only pytest source review with bounded static hints and an optional companion
+  template from a separately supplied behavior contract.
+
 - Extend optional test-quality plans and pytest templates with sampled idempotence and
   multi-step integration, plus a documented before/after regression workflow.
 

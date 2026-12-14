@@ -71,3 +71,24 @@ The ordinary `cases` contract also prepares a regression test. Describe the inte
 ## Copyable instructions for a coding agent
 
 > Choose `cases` for direct assertions or regressions, `property` for sampled idempotence, or `steps` for an isolated stateful workflow. Derive expected outcomes and snapshots from the documented behavior, not by copying the implementation's current output. Run `ai-dev --json test-quality contract.json` to review the plan and `ai-dev test-quality contract.json --format pytest` to get an editable test. Manually connect a trusted adapter, then run the focused pytest test and check that a known wrong implementation fails for the intended reason. Never report the generated plan as a passing test, coverage, or proof of a property. Keep private data out of the contract and report only evidence you have measured.
+
+## Review tests that already exist
+
+Pass the exact local Python file you want to inspect:
+
+```text
+ai-dev test-quality-review tests/test_feature.py
+ai-dev --json test-quality-review tests/test_feature.py
+ai-dev --json test-quality-review tests/test_feature.py --contract behavior.json
+```
+
+The AST review reports file, line, test, evidence and a repair suggestion. It recognizes literal tautologies such as `assert True` and broad `pytest.raises(Exception)` where a simple pytest import can be identified. It also labels a test with no locally visible assertion or delegated check as a **heuristic**; a fixture might validate behavior, and helper-based checks are not interpreted. The tool does not read other files to resolve dynamic behavior. It ignores commented/quoted lookalikes, nested implementations and obvious fixtures. Limits: one local `.py` file, 32 KiB, 12,000 AST nodes and at most 100 displayed hints. Exit 0 means the review ran, not that tests passed; invalid input exits 2.
+
+Supply a separate explicit behavior contract to include an editable companion pytest template. The tool does not invent an expected value, infer one from the implementation, or modify the original test. Fix a confirmed weak assertion in a reviewable diff; adapt the companion with an isolated, trusted fixture where useful. No test source is imported or executed, no telemetry is sent by this command, and no files are generated automatically.
+
+### Agent workflow for improving an existing test
+
+1. Run the existing focused suite on the fixed revision and record the pass/fail result and exact command.
+2. Review one test file and confirm each hint against fixture intent and the specification. Build a separate explicit contract for what is missing; a quiet review proves nothing by itself.
+3. Improve the test narrowly. Run **both the original and the improved test** with the same fixture and dependencies on the fixed revision and an isolated known-bad revision (or a scoped synthetic mutant). Keep both tests passing on the fixed revision. An improvement is stronger only if it fails for the intended behavioral assertion on the known-bad case where the original passed; report when both already catch it or neither does.
+4. Save the two revision IDs and the four results (original/fixed, original/bad, improved/fixed, improved/bad). A fixture, import, timeout, or configuration failure is inconclusive rather than a detected regression. The tool does not switch revisions or run commands from the contract.

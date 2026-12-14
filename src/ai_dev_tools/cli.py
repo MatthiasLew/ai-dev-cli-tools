@@ -56,6 +56,10 @@ def build_parser() -> argparse.ArgumentParser:
     map_parser.add_argument("--max-files", type=int, default=500)
     map_parser.add_argument("--max-depth", type=int, default=6)
 
+    review = sub.add_parser("test-quality-review", help="Review an existing pytest file statically")
+    review.add_argument("test_file", type=Path, help="Local Python pytest source")
+    review.add_argument("--contract", type=Path, help="Explicit behavior for a companion template")
+
     quality = sub.add_parser("test-quality", help="Plan tests from an explicit JSON contract")
     quality.add_argument("contract", type=Path, help="Local UTF-8 JSON file")
     quality.add_argument("--format", choices=["plan", "pytest"], default="plan")
@@ -383,6 +387,21 @@ def main(argv: list[str] | None = None) -> int:
     command_started = time.monotonic()
     parser = build_parser()
     args = parser.parse_args(_normalize_global_flags(argv))
+    if args.command == "test-quality-review":
+        from ai_dev_tools.runners.test_quality import ContractError
+        from ai_dev_tools.runners.test_quality_review import render_review, review_tests
+
+        try:
+            result = review_tests(args.test_file, args.contract)
+        except ContractError as exc:
+            if args.json:
+                print(json.dumps({"status": "invalid_input", "error": str(exc)}))
+            else:
+                print(f"test-quality-review: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        if not args.quiet or args.json:
+            print(json.dumps(result, sort_keys=True) if args.json else render_review(result))
+        return EXIT_SUCCESS
     if args.command == "test-quality":
         from ai_dev_tools.runners.test_quality import (
             ContractError,
