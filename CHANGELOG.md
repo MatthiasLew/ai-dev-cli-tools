@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document the first optional NEW-003 test-quality trial against a real CLI regression (#174); no runtime change.
+
 - Fix #125: Ignore zero-error summaries when selecting failure diagnostics while
   preserving actual errors, including those printed by successful commands.
 - Fix #126: Execute the PATH-resolved Windows executable for configured checks,

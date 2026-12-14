@@ -2,6 +2,8 @@
 
 Status: proposal only. The existing check flow and CLI are unchanged.
 
+First evidence: [write-report regression trial (#174)](TEST_QUALITY_TRIAL_174.md).
+
 ## First experiment
 
 Start with a small Python-only benchmark of ordinary logic regressions: flipped
