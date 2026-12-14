@@ -2,7 +2,7 @@
 
 Status: proposal only. The existing check flow and CLI are unchanged.
 
-First evidence: [write-report regression trial (#174)](TEST_QUALITY_TRIAL_174.md).
+First evidence: [write-report regression trial (#174)](TEST_QUALITY_TRIAL_174.md); [PDF layout and final-save recovery](TEST_QUALITY_TRIALS_PDF_FDS.md).
 
 ## First experiment
 

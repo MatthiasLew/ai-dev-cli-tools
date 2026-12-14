@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Document the first optional NEW-003 test-quality trial against a real CLI regression (#174); no runtime change.
+- Document the first optional NEW-003 test-quality trial against a real CLI regression (#174), plus PDF layout and final-save recovery comparisons; no runtime change.
 
 - Fix #125: Ignore zero-error summaries when selecting failure diagnostics while
   preserving actual errors, including those printed by successful commands.
