@@ -26,3 +26,48 @@ Each case has a unique name, a kind (`normal`, `boundary`, or `error`), and arbi
 The pytest format prints an editable template to stdout; it does not write or run it. Wire `invoke_subject` to the real code and map each documented `expected_error` to the specific exception before running it. The placeholders fail explicitly; no generic exception is accepted. Contract strings appear only as JSON data. Use `--json` for the plan instead of combining it with `--format pytest`.
 
 Suggested categories flag gaps to discuss, not requirements that every contract must satisfy. Add cases and expected outcomes from the specification before adopting the plan. Mutation scoring remains a separate future experiment.
+
+## Property: idempotence over explicit samples
+
+Use this form for a deterministic operation where applying it a second time should not change the result. Each sample also needs an independently specified first result, so returning a constant does not automatically pass. This is not fuzzing or a general proof.
+
+```json
+{
+  "scenario": "Normalize a label",
+  "property": {
+    "relation": "idempotent",
+    "samples": [
+      {"name": "trim and lower", "input": " ALPHA ", "expected": "alpha"},
+      {"name": "preserve a clean label", "input": "beta", "expected": "beta"}
+    ]
+  }
+}
+```
+
+Connect `invoke_subject` to a trusted deterministic operation with JSON-compatible input and output. The template checks the first result and compares the second result with a serialized snapshot of the first, so an in-place mutation does not mask a difference.
+
+## Integration: a sequence with observable state
+
+Use a fresh adapter per scenario. Each step states the expected output and an independently defined snapshot of observable state, both of which may be JSON null.
+
+```json
+{
+  "scenario": "Add two items",
+  "steps": [
+    {"name": "first add", "action": "add", "input": "A", "expected_output": 1, "expected_state": ["A"]},
+    {"name": "second add", "action": "add", "input": "B", "expected_output": 2, "expected_state": ["A", "B"]}
+  ]
+}
+```
+
+Implement the `subject_adapter` fixture with a local test fixture or fake backend. It must supply `step(action, input_data)` and `snapshot()`; explicitly map allowed action labels to adapter operations, not method names from input. The generated test keeps one adapter through all steps and checks both result and state after each. Do not connect real services to this template by default.
+
+Both forms require 2–24 entries with distinct names and retain the same 16 KiB and nesting limits. The existing `cases` contract and default `check` are unchanged. Each contract chooses exactly one of `cases`, `property`, or `steps`.
+
+## Regression: before and after a fix
+
+The ordinary `cases` contract also prepares a regression test. Describe the intended behavior from the bug report or specification, not from the broken behavior. Generate once, adapt the template, then run the **same test and fixture** on the exact before/after revisions. Confirm the before failure is at the intended assertion, not setup, missing dependencies, or the template's TODO. Report “prepared” until you have a verified before failure and after pass. The planner never compares revisions itself. See the [historical CLI trial](TEST_QUALITY_TRIAL_174.md) for what evidence to record.
+
+## Copyable instructions for a coding agent
+
+> Choose `cases` for direct assertions or regressions, `property` for sampled idempotence, or `steps` for an isolated stateful workflow. Derive expected outcomes and snapshots from the documented behavior, not by copying the implementation's current output. Run `ai-dev --json test-quality contract.json` to review the plan and `ai-dev test-quality contract.json --format pytest` to get an editable test. Manually connect a trusted adapter, then run the focused pytest test and check that a known wrong implementation fails for the intended reason. Never report the generated plan as a passing test, coverage, or proof of a property. Keep private data out of the contract and report only evidence you have measured.

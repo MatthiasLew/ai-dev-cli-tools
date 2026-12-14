@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Extend optional test-quality plans and pytest templates with sampled idempotence and
+  multi-step integration, plus a documented before/after regression workflow.
+
 - Add optional `test-quality` planning from an explicit local JSON behavior contract, with
   assertion and missing-case guidance plus an editable pytest template. It does not execute
   tests or change `check`.

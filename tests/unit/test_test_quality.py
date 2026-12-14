@@ -111,3 +111,90 @@ def test_pytest_template_is_syntax_valid_and_user_strings_stay_in_data(
     assert "skip(" not in template
     assert main(["--json", "test-quality", str(contract), "--format", "pytest"]) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "invalid_format"
+
+
+@pytest.mark.parametrize(
+    ("key", "body", "assertion"),
+    [
+        (
+            "property",
+            {
+                "relation": "idempotent",
+                "samples": [
+                    {"name": "a", "input": " A ", "expected": "a"},
+                    {"name": "b", "input": " B ", "expected": "b"},
+                ],
+            },
+            "test_idempotence",
+        ),
+        (
+            "steps",
+            [
+                {
+                    "name": "first",
+                    "action": "append",
+                    "input": 1,
+                    "expected_output": 1,
+                    "expected_state": [1],
+                },
+                {
+                    "name": "second",
+                    "action": "append",
+                    "input": 2,
+                    "expected_output": 2,
+                    "expected_state": [1, 2],
+                },
+            ],
+            "test_workflow",
+        ),
+    ],
+)
+def test_extended_contract_command(tmp_path: Path, capsys, key, body, assertion) -> None:
+    path = tmp_path / "extended.json"
+    path.write_text(json.dumps({"scenario": "extended", key: body}), encoding="utf-8")
+    assert main(["--json", "test-quality", str(path)]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["type"] == ("property" if key == "property" else "integration")
+    assert plan["tests_run"] == 0
+    assert main(["test-quality", str(path)]) == 0
+    assert "No tests executed" in capsys.readouterr().out
+    assert main(["test-quality", str(path), "--format", "pytest"]) == 0
+    tree = ast.parse(capsys.readouterr().out)
+    assert any(isinstance(n, ast.FunctionDef) and n.name == assertion for n in tree.body)
+
+
+@pytest.mark.parametrize(
+    ("contract", "error"),
+    [
+        ({"property": {"relation": "eval()", "samples": []}}, "idempotent"),
+        ({"property": {"relation": "idempotent", "samples": []}}, "2 to 24"),
+        ({"steps": [{}, {}]}, "expected_state"),
+        (
+            {
+                "steps": [
+                    {
+                        "name": "one",
+                        "action": "x",
+                        "input": None,
+                        "expected_output": 1,
+                        "expected_state": 1,
+                    },
+                    {
+                        "name": "one",
+                        "action": "y",
+                        "input": None,
+                        "expected_output": 2,
+                        "expected_state": 2,
+                    },
+                ]
+            },
+            "unique",
+        ),
+        ({"cases": [], "steps": []}, "exactly one"),
+    ],
+)
+def test_extended_contract_rejection(tmp_path: Path, capsys, contract, error) -> None:
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps({"scenario": "invalid", **contract}), encoding="utf-8")
+    assert main(["--json", "test-quality", str(path)]) == 2
+    assert error in json.loads(capsys.readouterr().out)["error"]

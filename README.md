@@ -6,7 +6,8 @@ Cross-platform Python CLI helpers for AI coding agents and humans who want conci
 
 ## Optional test planning
 
-Use `ai-dev test-quality contract.json` to turn explicit expected behavior into an assertion plan without running tests. See [test-quality contracts](docs/TEST_QUALITY.md).
+Use `ai-dev test-quality contract.json` to turn explicit expected behavior into an assertion plan without running tests. See [direct, property and integration contracts](docs/TEST_QUALITY.md) and
+[copyable agent instructions](docs/TEST_QUALITY.md#copyable-instructions-for-a-coding-agent).
 
 ## Ecosystem integrations
 
