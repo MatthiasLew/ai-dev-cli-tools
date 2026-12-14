@@ -71,6 +71,25 @@ def test_cli_check_explain_does_not_run(tmp_path: Path, capsys) -> None:  # type
     assert "missing-command" in output
 
 
+def test_cli_check_explain_report_write_fails_cleanly(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
+    report_directory = tmp_path / "blocked"
+    report_directory.write_text("not a directory", encoding="utf-8")
+    (tmp_path / ".ai-dev-tools.toml").write_text(
+        "[commands]\ntest='missing-command'\n[reports]\ndirectory='blocked'\n",
+        encoding="utf-8",
+    )
+    args = ["--project", str(tmp_path), "check", "--mode", "fast", "--explain"]
+    assert main(args) == 1
+    text = capsys.readouterr()
+    assert "[reports].directory" in text.out
+    assert "Traceback" not in text.err + text.out
+    assert main(["--json", *args]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "environment_error"
+    assert payload["summary"]["reason_code"] == "CHECK_REPORT_WRITE_FAILED"
+    assert payload["summary"]["explain_only"] is True
+
+
 def test_cli_logs_summarize_file_with_tool(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
     log = tmp_path / "pytest.log"
     log.write_text("FAILED tests/test_x.py::test_x - boom\n1 failed\n", encoding="utf-8")
