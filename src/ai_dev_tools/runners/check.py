@@ -210,7 +210,20 @@ def run_check(
         if compare is not None:
             apply_baseline_comparison(report, settings.project_root, compare)
         report.finish()
-        _write_check_reports(report, f"{mode}-explain")
+        try:
+            _write_check_reports(report, f"{mode}-explain")
+        except OSError:
+            report.summary["reason_code"] = "CHECK_REPORT_WRITE_FAILED"
+            report.issues.append(
+                Issue(
+                    severity="error",
+                    message=(
+                        f"Could not write check reports to {settings.reports_directory}. "
+                        "Set [reports].directory in .ai-dev-tools.toml to a writable directory."
+                    ),
+                )
+            )
+            return report.finish("environment_error")
         return report
     if not tasks:
         report.status = "partial"
