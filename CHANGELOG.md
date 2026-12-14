@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional imported before/after pytest regression evidence to finish reports.
+
 - Fix #125: Ignore zero-error summaries when selecting failure diagnostics while
   preserving actual errors, including those printed by successful commands.
 - Fix #126: Execute the PATH-resolved Windows executable for configured checks,

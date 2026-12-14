@@ -4,6 +4,11 @@ Cross-platform Python CLI helpers for AI coding agents and humans who want conci
 
 `ai-dev` runs repeatable project checks locally, stores full logs under `.ai/logs/`, and returns compact Markdown/JSON summaries under `.ai/reports/`.
 
+## Regression evidence
+
+Use `ai-dev finish --regression-evidence paired-evidence.json` to attach existing pytest evidence.
+See [paired regression evidence](docs/REGRESSION_EVIDENCE.md).
+
 ## Ecosystem integrations
 
 ### HOL Guard
