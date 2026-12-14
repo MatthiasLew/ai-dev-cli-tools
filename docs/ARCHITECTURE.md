@@ -28,6 +28,8 @@ concise MCP `structuredContent`.
 
 Add small modules under `detectors/`, `runners/`, or `parsers/`. Keep runtime dependencies optional and prefer existing project configuration over global assumptions.
 
+Optional test-quality evaluation is tracked separately in [NEW-003](TEST_QUALITY_DESIGN.md).
+
 ## Validation plans
 
 `check` builds deterministic `CheckTask` entries with name, category, command, cost, source, and required fields. Modes filter by semantics rather than slicing command lists.
