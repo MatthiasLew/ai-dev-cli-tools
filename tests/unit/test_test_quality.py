@@ -13,7 +13,9 @@ def _write(path: Path, cases: list[dict[str, object]]) -> Path:
     return path
 
 
-def test_plan_keeps_explicit_expected_values(tmp_path: Path, capsys, monkeypatch) -> None:
+def test_plan_keeps_explicit_expected_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     from ai_dev_tools import community
 
     def unexpected_call() -> None:
@@ -60,7 +62,9 @@ def test_plan_keeps_explicit_expected_values(tmp_path: Path, capsys, monkeypatch
         (b" " * (MAX_BYTES + 1), "exceeds"),
     ],
 )
-def test_bad_contract(tmp_path: Path, capsys, contents: bytes, message: str) -> None:
+def test_bad_contract(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], contents: bytes, message: str
+) -> None:
     path = tmp_path / "contract.json"
     path.write_bytes(contents)
     assert main(["--json", "test-quality", str(path)]) == 2
@@ -71,7 +75,7 @@ def test_bad_contract(tmp_path: Path, capsys, contents: bytes, message: str) -> 
     assert message in payload["error"]
 
 
-def test_missing_contract(tmp_path: Path, capsys) -> None:
+def test_missing_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["test-quality", str(tmp_path / "missing.json")]) == 2
     output = capsys.readouterr()
     assert not output.out
@@ -79,7 +83,7 @@ def test_missing_contract(tmp_path: Path, capsys) -> None:
 
 
 def test_pytest_template_is_syntax_valid_and_user_strings_stay_in_data(
-    tmp_path: Path, capsys
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     marker = '"""\\nimport untrusted_marker\\n#'
     contract = _write(
@@ -103,7 +107,9 @@ def test_pytest_template_is_syntax_valid_and_user_strings_stay_in_data(
     assert isinstance(assignment.value, ast.Call)
     literal = assignment.value.args[0]
     assert isinstance(literal, ast.Constant)
-    cases = json.loads(literal.value)
+    value = literal.value
+    assert isinstance(value, str)
+    cases = json.loads(value)
     assert cases[0]["name"] == cases[0]["input"] == marker
     assert cases[1]["expected_error"] == "invalid value"
     assert "pytest.raises(expected_type)" in template
@@ -149,7 +155,9 @@ def test_pytest_template_is_syntax_valid_and_user_strings_stay_in_data(
         ),
     ],
 )
-def test_extended_contract_command(tmp_path: Path, capsys, key, body, assertion) -> None:
+def test_extended_contract_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], key: str, body: object, assertion: str
+) -> None:
     path = tmp_path / "extended.json"
     path.write_text(json.dumps({"scenario": "extended", key: body}), encoding="utf-8")
     assert main(["--json", "test-quality", str(path)]) == 0
@@ -193,7 +201,9 @@ def test_extended_contract_command(tmp_path: Path, capsys, key, body, assertion)
         ({"cases": [], "steps": []}, "exactly one"),
     ],
 )
-def test_extended_contract_rejection(tmp_path: Path, capsys, contract, error) -> None:
+def test_extended_contract_rejection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], contract: dict[str, object], error: str
+) -> None:
     path = tmp_path / "invalid.json"
     path.write_text(json.dumps({"scenario": "invalid", **contract}), encoding="utf-8")
     assert main(["--json", "test-quality", str(path)]) == 2

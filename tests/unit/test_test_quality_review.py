@@ -2,11 +2,15 @@ import ast
 import json
 from pathlib import Path
 
+import pytest
+
 from ai_dev_tools.cli import main
 from ai_dev_tools.runners.test_quality_review import MAX_FILE_BYTES
 
 
-def test_review_pinpoints_real_patterns_without_import(tmp_path: Path, capsys) -> None:
+def test_review_pinpoints_real_patterns_without_import(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     path = tmp_path / "test_examples.py"
     path.write_text(
         "import pytest as pt\n"
@@ -36,7 +40,7 @@ def test_review_pinpoints_real_patterns_without_import(tmp_path: Path, capsys) -
 
 
 def test_good_file_skips_fixtures_strings_nested_helpers_and_specific_raises(
-    tmp_path: Path, capsys
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = tmp_path / "test_good.py"
     path.write_text(
@@ -64,7 +68,9 @@ def test_good_file_skips_fixtures_strings_nested_helpers_and_specific_raises(
     assert data["hints"] == []
 
 
-def test_companion_keeps_original_and_uses_supplied_expectation(tmp_path: Path, capsys) -> None:
+def test_companion_keeps_original_and_uses_supplied_expectation(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     source = tmp_path / "test_recovery.py"
     before = b"def test_report_write_error():\n    assert True\n"
     source.write_bytes(before)
@@ -90,12 +96,16 @@ def test_companion_keeps_original_and_uses_supplied_expectation(tmp_path: Path, 
     body = ast.parse(data["companion_pytest"])
     assign = next(n for n in body.body if isinstance(n, ast.Assign))
     assert isinstance(assign.value, ast.Call) and isinstance(assign.value.args[0], ast.Constant)
-    cases = json.loads(assign.value.args[0].value)
+    literal = assign.value.args[0].value
+    assert isinstance(literal, str)
+    cases = json.loads(literal)
     assert cases[0]["expected"] == {"exit": 1, "reason": "CHECK_REPORT_WRITE_FAILED"}
     assert source.read_bytes() == before
 
 
-def test_review_rejects_invalid_and_oversized_source(tmp_path: Path, capsys) -> None:
+def test_review_rejects_invalid_and_oversized_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     source = tmp_path / "test_bad.py"
     for raw, message in [
         (b"def test_syntax(\n", "line 1"),
