@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Add read-only pytest source review with bounded static hints and an optional companion
+  template from a separately supplied behavior contract.
+
+- Extend optional test-quality plans and pytest templates with sampled idempotence and
+  multi-step integration, plus a documented before/after regression workflow.
+
+- Add optional `test-quality` planning from an explicit local JSON behavior contract, with
+  assertion and missing-case guidance plus an editable pytest template. It does not execute
+  tests or change `check`.
+
+- Document the first optional NEW-003 test-quality trial against a real CLI regression (#174), plus PDF layout and final-save recovery comparisons; no runtime change.
+
 - Fix #125: Ignore zero-error summaries when selecting failure diagnostics while
   preserving actual errors, including those printed by successful commands.
 - Fix #126: Execute the PATH-resolved Windows executable for configured checks,

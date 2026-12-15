@@ -4,6 +4,14 @@ Cross-platform Python CLI helpers for AI coding agents and humans who want conci
 
 `ai-dev` runs repeatable project checks locally, stores full logs under `.ai/logs/`, and returns compact Markdown/JSON summaries under `.ai/reports/`.
 
+## Optional test planning
+
+Use `ai-dev test-quality contract.json` to turn explicit expected behavior into an assertion plan without running tests. See [direct, property and integration contracts](docs/TEST_QUALITY.md) and
+[copyable agent instructions](docs/TEST_QUALITY.md#copyable-instructions-for-a-coding-agent).
+
+Review an existing Python test file with `ai-dev test-quality-review tests/test_feature.py`.
+See [test review and improvement workflow](docs/TEST_QUALITY.md#review-tests-that-already-exist).
+
 ## Ecosystem integrations
 
 ### HOL Guard
