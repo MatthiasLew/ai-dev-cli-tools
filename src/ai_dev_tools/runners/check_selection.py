@@ -294,8 +294,11 @@ def _include_python_indirect_tests(
         if relative in selected:
             continue
         text = _read_python_probe(root, test)
-        if text and _test_imports_python_dependency(
-            root, text.decode("utf-8", errors="replace"), modules, dependencies
+        if text and (
+            (b"import_module" in text and bool(modules & _python_dependency_targets(root, test)))
+            or _test_imports_python_dependency(
+                root, text.decode("utf-8", errors="replace"), modules, dependencies
+            )
         ):
             selected.add(relative)
 
