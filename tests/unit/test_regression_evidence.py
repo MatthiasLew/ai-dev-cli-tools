@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import Any, NoReturn
 
 import pytest
 
@@ -10,8 +11,8 @@ from ai_dev_tools.runners.regression_evidence import EvidenceError, load_regress
 BEFORE = '<failure message="assert False">E   assert False</failure>'
 
 
-def _bundle(before: str = BEFORE, after: str = "") -> dict:
-    def phase(revision: str, outcome: str) -> dict:
+def _bundle(before: str = BEFORE, after: str = "") -> dict[str, Any]:
+    def phase(revision: str, outcome: str) -> dict[str, Any]:
         xml = (
             '<testsuite><testcase classname="test_app" name="test_x">'
             f"{outcome}</testcase></testsuite>"
@@ -34,7 +35,7 @@ def _bundle(before: str = BEFORE, after: str = "") -> dict:
     }
 
 
-def _write(tmp_path: Path, data: dict) -> Path:
+def _write(tmp_path: Path, data: dict[str, Any]) -> Path:
     path = tmp_path / "evidence.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
@@ -61,7 +62,9 @@ def test_regression_evidence_is_imported_only(tmp_path: Path) -> None:
         ('<!DOCTYPE suite><failure message="assert False"/>', "", "declarations"),
     ],
 )
-def test_rejects_nonqualifying_outcomes(tmp_path: Path, before, after, message) -> None:
+def test_rejects_nonqualifying_outcomes(
+    tmp_path: Path, before: str, after: str, message: str
+) -> None:
     with pytest.raises(EvidenceError, match=message):
         load_regression_evidence(_write(tmp_path, _bundle(before, after)))
 
@@ -76,7 +79,9 @@ def test_rejects_nonqualifying_outcomes(tmp_path: Path, before, after, message) 
         ("junit_sha256", "e" * 64, "digest does not match"),
     ],
 )
-def test_binds_revision_and_artifact_claims(tmp_path: Path, field, value, message) -> None:
+def test_binds_revision_and_artifact_claims(
+    tmp_path: Path, field: str, value: str, message: str
+) -> None:
     data = _bundle()
     data["after"][field] = value
     with pytest.raises(EvidenceError, match=message):
@@ -91,11 +96,11 @@ def test_rejects_other_testcase(tmp_path: Path) -> None:
 
 
 def test_cli_rejects_bad_evidence_before_running_finish(
-    tmp_path: Path, monkeypatch, capsys
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     from ai_dev_tools.runners import finish
 
-    def unexpected_finish(*args, **kwargs):
+    def unexpected_finish(*args: object, **kwargs: object) -> NoReturn:
         pytest.fail("invalid evidence must be rejected before project checks")
 
     monkeypatch.setattr(finish, "run_finish", unexpected_finish)
