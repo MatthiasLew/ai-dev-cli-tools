@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from ai_dev_tools.config import load_settings
 from ai_dev_tools.git.inspect import inspect_git
@@ -13,7 +14,9 @@ from ai_dev_tools.security.secrets import scan_paths_for_secrets
 UNSAFE_REPO_STATES = {"CONFLICT", "DETACHED_HEAD", "DIVERGED"}
 
 
-def run_finish(project_root: Path) -> Report:
+def run_finish(
+    project_root: Path, *, regression_evidence: dict[str, Any] | None = None
+) -> Report:
     settings = load_settings(project_root)
     git_report = inspect_git(settings.project_root, detailed=True)
     changed = [str(path) for path in git_report.summary.get("changed_files", [])]
@@ -43,6 +46,8 @@ def run_finish(project_root: Path) -> Report:
             "check": [artifact.path for artifact in check_report.artifacts],
         },
     }
+    if regression_evidence is not None:
+        report.summary["regression_evidence"] = regression_evidence
     report.finish()
     write_markdown(report, settings.reports_directory / "finish-latest.md")
     write_json(report, settings.reports_directory / "finish-latest.json")

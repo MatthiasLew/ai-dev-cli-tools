@@ -379,7 +379,8 @@ def build_parser() -> argparse.ArgumentParser:
     task.add_argument("--ack-state")
     task.add_argument("--no-persist-ack", action="store_false", dest="persist_ack")
     task.add_argument("--include-content", action="store_true")
-    sub.add_parser("finish")
+    finish = sub.add_parser("finish")
+    finish.add_argument("--regression-evidence", type=Path, help="Local paired pytest evidence")
     return parser
 
 
@@ -444,6 +445,17 @@ def main(argv: list[str] | None = None) -> int:
                 f"--token-budget: {exc}; expected category=N with a non-negative integer "
                 f"and no repeated categories; allowed categories: {', '.join(CATEGORIES)}"
             )
+    if args.command == "finish" and args.regression_evidence is not None:
+        from ai_dev_tools.runners.regression_evidence import EvidenceError, load_regression_evidence
+
+        try:
+            args.regression_evidence_summary = load_regression_evidence(args.regression_evidence)
+        except EvidenceError as exc:
+            if args.json:
+                print(json.dumps({"status": "invalid_regression_evidence", "error": str(exc)}))
+            else:
+                print(f"finish: {exc}", file=sys.stderr)
+            return EXIT_USAGE
     project_root = args.project.resolve()
     startup_seconds = time.monotonic() - command_started
     if args.command == "mcp" and args.mcp_command == "serve":
@@ -945,6 +957,9 @@ def _dispatch(args: argparse.Namespace, project_root: Path) -> Report:
     if command == "finish":
         from ai_dev_tools.runners.finish import run_finish
 
+        evidence = getattr(args, "regression_evidence_summary", None)
+        if evidence is not None:
+            return run_finish(project_root, regression_evidence=evidence)
         return run_finish(project_root)
     raise SystemExit(EXIT_USAGE)
 

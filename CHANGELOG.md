@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional imported before/after pytest regression evidence to finish reports.
+
 - Add read-only pytest source review with bounded static hints and an optional companion
   template from a separately supplied behavior contract.
 
