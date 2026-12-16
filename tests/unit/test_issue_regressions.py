@@ -563,3 +563,41 @@ def test_changed_python_fixture_dependency_through_conftest(
         Path("tests/test_pricing.py"),
     }
     assert changed.exit_code == full.exit_code == 1
+
+
+def test_changed_python_direct_literal_loader_beats_unrelated_filename_match(
+    tmp_path: Path,
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    source = tmp_path / "calc.py"
+    source.write_text("def total(): return 10\n", encoding="utf-8")
+    (tests / "test_calc.py").write_text("def test_decoy(): assert 1 + 1 == 2\n", encoding="utf-8")
+    (tests / "test_contract.py").write_text(
+        "from importlib import import_module as load\n"
+        "def test_real(): assert load('calc').total() == 10\n",
+        encoding="utf-8",
+    )
+    for command in (
+        ["git", "init"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    ):
+        assert run_command(command, tmp_path).exit_code == 0
+    source.write_text("def total(): return 11\n", encoding="utf-8")
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    assert full.exit_code == changed.exit_code == 1
+    assert full.summary["results"][0]["failed"] == changed.summary["results"][0]["failed"] == 1
