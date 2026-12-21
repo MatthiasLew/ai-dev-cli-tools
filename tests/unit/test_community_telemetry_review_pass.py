@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -33,7 +33,7 @@ from ai_dev_tools.community.service import (
     start_background_autoflush,
     wait_for_autoflush,
 )
-from ai_dev_tools.community.transport import send_event
+from ai_dev_tools.community.transport import UploadResult, send_event
 from ai_dev_tools.models.report import Report
 from ai_dev_tools.telemetry import record_usage
 
@@ -118,7 +118,13 @@ def test_internal_report_fields_never_enter_payload(tmp_path: Path) -> None:
 
 
 # 4. MCP record_usage feeds RESEARCH community telemetry
-def test_mcp_record_usage_feeds_research_telemetry(tmp_path: Path) -> None:
+def test_mcp_record_usage_feeds_research_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Queue/privacy assertions must never invoke actual HTTP transport.
+    monkeypatch.setenv("AI_DEV_COMMUNITY_TELEMETRY_NO_AUTO_FLUSH", "1")
+    send = Mock(return_value=UploadResult(success=False, retryable=True))
+    monkeypatch.setattr('ai_dev_tools.community.service.send_event', send)
     enable_telemetry('research')
     assert queue_size() == 0
 
@@ -139,6 +145,8 @@ def test_mcp_record_usage_feeds_research_telemetry(tmp_path: Path) -> None:
         tool_name='secret_tool_666',
     )
 
+    wait_for_autoflush(timeout=1.0)
+    assert send.call_count == 0
     events = list_queued_events()
     assert len(events) == 1
     _, payload = events[0]
@@ -277,8 +285,6 @@ def test_background_autoflush_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None
     assert queue_size() == 1
 
     with patch('ai_dev_tools.community.service.send_event') as mock_send:
-        from ai_dev_tools.community.transport import UploadResult
-
         mock_send.return_value = UploadResult(success=True, status_code=200)
 
         t = start_background_autoflush()

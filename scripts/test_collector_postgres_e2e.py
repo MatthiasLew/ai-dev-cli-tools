@@ -71,6 +71,10 @@ def main() -> int:
     tmp_dir = Path(tempfile.mkdtemp(prefix="ai_dev_e2e_"))
     os.environ["AI_DEV_COMMUNITY_TELEMETRY_CONFIG_DIR"] = str(tmp_dir / "client_config")
     os.environ["AI_DEV_COMMUNITY_TELEMETRY_DATA_DIR"] = str(tmp_dir / "client_data")
+    # This script verifies explicit manual delivery to its selected test
+    # collector. Never let a developer's endpoint override redirect events.
+    os.environ["AI_DEV_COMMUNITY_TELEMETRY_ENDPOINT"] = EVENTS_ENDPOINT
+    os.environ["AI_DEV_COMMUNITY_TELEMETRY_NO_AUTO_FLUSH"] = "1"
 
     print("[*] Starting Collector + PostgreSQL Ingestion E2E Test Suite")
     print(f"[*] Collector Endpoint: {EVENTS_ENDPOINT}")
@@ -259,8 +263,10 @@ def main() -> int:
     assert rpc_res is not None
     assert rpc_res.get("result", {}).get("structuredContent", {}).get("status") == "success"
 
+    assert queue_size() == 1
     report_mcp = flush_telemetry()
     assert report_mcp.status == "success", f"MCP flush failed: {report_mcp}"
+    assert report_mcp.summary.get("delivered") == 1
     assert queue_size() == 0
 
     with session_factory() as session:
@@ -296,8 +302,10 @@ def main() -> int:
     import_report = import_usage(tmp_dir, import_file, client="cursor", format_name="openai")
     assert import_report.status == "success", f"Import usage failed: {import_report}"
 
+    assert queue_size() == 1
     report_import = flush_telemetry()
     assert report_import.status == "success", f"Import flush failed: {report_import}"
+    assert report_import.summary.get("delivered") == 1
     assert queue_size() == 0
 
     with session_factory() as session:

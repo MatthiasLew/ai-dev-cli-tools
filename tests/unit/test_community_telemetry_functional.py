@@ -37,6 +37,7 @@ from ai_dev_tools.community.service import (
     get_telemetry_status,
     preview_telemetry,
     record_command_event,
+    wait_for_autoflush,
 )
 from ai_dev_tools.community.transport import send_event, validate_endpoint_url
 from ai_dev_tools.models.report import Report
@@ -150,11 +151,18 @@ def test_7_network_failure_does_not_break_command(
         "basic", endpoint="https://non-existent-telemetry.example.invalid/events"
     )
 
-    # Running main CLI command
-    exit_code = main(["--project", str(tmp_path), "capabilities"])
+    # CLI autoflush handles events left by earlier commands.
+    pending = build_community_payload("basic", sample=True)
+    enqueue_event(pending)
+
+    with patch("urllib.request.urlopen", side_effect=TimeoutError("synthetic timeout")) as send:
+        exit_code = main(["--project", str(tmp_path), "capabilities"])
+        wait_for_autoflush(timeout=1.0)
+        send.assert_called_once()
     assert exit_code == 0
-    # The event is safely in queue
-    assert queue_size() >= 1
+    queued_ids = {event["event_id"] for _, event in list_queued_events()}
+    assert pending["event_id"] in queued_ids
+    assert len(queued_ids) == 2
 
 
 # 8. Malformed endpoint response handled gracefully

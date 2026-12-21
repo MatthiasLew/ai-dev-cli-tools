@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Isolate installed-wheel smoke subprocesses from ambient telemetry profiles;
+  keep standalone collector E2E delivery bound to its chosen test endpoint.
+
+- Invalidate Cargo workspace validation caches when indexed shared inputs or
+  other crates change, including manifest edits and relocated source files.
+
+- Include local Cargo build and target-specific dependencies in changed-test selection,
+  conservatively tracking library effects across targets.
+
+- Include Cargo consumers that inherit local workspace dependencies or use affected
+  libraries as development dependencies, without propagating dev-only edges.
+
+- Detect unmocked HTTP attempts in offline telemetry unit tests, including errors
+  swallowed by the background delivery worker; keep the explicit loopback test separate.
+
+- Resolve collector startup and readiness checks against the current database engine,
+  preventing test fixtures from touching the import-time engine.
+
+- Fall back to the full pytest plan when local conftest plugin declarations may hide
+  fixture dependencies from automatic changed-test selection.
+- Keep check results and exit status available if optional performance records cannot
+  be written, with an explicit warning.
+- Isolate client telemetry test profiles and make mocked delivery and manual-flush
+  assertions independent of background uploads.
+
+- Fall back to the full pytest plan for custom file patterns, including mixed file changes.
+
+- Include the root conftest and pytest's default suffix test names when selecting changed tests.
+
 - Add optional imported before/after pytest regression evidence to finish reports.
 
 - Add read-only pytest source review with bounded static hints and an optional companion

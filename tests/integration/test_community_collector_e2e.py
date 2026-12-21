@@ -15,7 +15,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from ai_dev_tools.community.builder import build_community_payload
 from ai_dev_tools.community.config import save_community_config
 from ai_dev_tools.community.queue import clear_queue, enqueue_event, queue_size
-from ai_dev_tools.community.service import flush_telemetry
+from ai_dev_tools.community.service import (
+    flush_telemetry,
+    record_provider_usage_event,
+    wait_for_autoflush,
+)
+from ai_dev_tools.community.transport import UploadResult
 from ai_dev_tools.mcp_server import LocalMcpServer
 from ai_dev_tools.telemetry import import_usage
 from collector.app.main import app, rate_limiter
@@ -72,7 +77,41 @@ def isolate_client_telemetry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("AI_DEV_COMMUNITY_TELEMETRY_CONFIG_DIR", str(config_dir))
     monkeypatch.setenv("AI_DEV_COMMUNITY_TELEMETRY_DATA_DIR", str(data_dir))
     monkeypatch.delenv("AI_DEV_COMMUNITY_TELEMETRY_ENDPOINT", raising=False)
+    # This suite verifies explicit flushes. Background delivery has dedicated
+    # tests with fake transport, and must not consume this test's queue.
+    monkeypatch.setenv("AI_DEV_COMMUNITY_TELEMETRY_NO_AUTO_FLUSH", "1")
     clear_queue()
+
+
+def test_manual_flush_fixture_keeps_provider_event_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify the manual-flush boundary with an in-memory transport."""
+    # A configured synthetic endpoint is needed to exercise the opt-in flow.
+    endpoint = "http://127.0.0.1:9999/events"
+    save_community_config("research", endpoint=endpoint)
+    sent: list[str] = []
+
+    def fake_send(
+        url: str, payload: dict[str, object], **kwargs: object
+    ) -> UploadResult:
+        assert url == endpoint
+        sent.append(str(payload["event_id"]))
+        return UploadResult(success=True, status_code=200)
+
+    monkeypatch.setattr("ai_dev_tools.community.service.send_event", fake_send)
+    record_provider_usage_event(
+        client="cursor", model="gpt-4o", input_tokens=100, output_tokens=50
+    )
+    wait_for_autoflush(timeout=1.0)
+
+    assert sent == []
+    assert queue_size() == 1
+    report = flush_telemetry()
+    assert report.status == "success"
+    assert report.summary["delivered"] == 1
+    assert len(sent) == 1
+    assert queue_size() == 0
 
 
 def test_client_collector_e2e_basic_command_flow(
@@ -137,8 +176,10 @@ def test_client_collector_e2e_research_mcp_and_import(
     assert rpc_res.get("result", {}).get("structuredContent", {}).get("status") == "success"
 
     # 2. Flush to collector
+    assert queue_size() == 1
     report_mcp = flush_telemetry()
     assert report_mcp.status == "success"
+    assert report_mcp.summary["delivered"] == 1
     assert queue_size() == 0
 
     with session_factory() as session:
@@ -178,8 +219,10 @@ def test_client_collector_e2e_research_mcp_and_import(
     assert import_report.status == "success"
 
     # 4. Flush to collector
+    assert queue_size() == 1
     report_import = flush_telemetry()
     assert report_import.status == "success"
+    assert report_import.summary["delivered"] == 1
     assert queue_size() == 0
 
     with session_factory() as session:
