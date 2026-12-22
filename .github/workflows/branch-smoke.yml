@@ -1,0 +1,27 @@
+name: Branch smoke
+
+on:
+  push:
+    branches:
+      - "codex/**"
+
+permissions:
+  contents: read
+
+jobs:
+  branch-launcher-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Isolate standalone CLI telemetry profile
+        env:
+          AI_DEV_CI_PROFILE_ROOT: ${{ runner.temp }}
+        run: python scripts/prepare_ci_profile.py
+      - run: python scripts/dev.py --diagnose
+      - run: python scripts/dev.py --bootstrap-only
+      - run: python scripts/dev.py --no-bootstrap --version

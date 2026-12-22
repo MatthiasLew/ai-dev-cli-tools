@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+    branches-ignore:
+      - "codex/**"
+    tags:
+      - "**"
   pull_request:
 
 jobs:
