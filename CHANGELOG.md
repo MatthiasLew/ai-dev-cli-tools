@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Run a separately named launcher smoke on `codex/**` branch pushes; retain
+  the full CI matrix on every pull request, all other branch pushes and tags.
+
 - Isolate installed-wheel smoke subprocesses from ambient telemetry profiles;
   keep standalone collector E2E delivery bound to its chosen test endpoint.
 
