@@ -544,12 +544,23 @@ def _record_command_performance(
                 stages[target] = float(value)
     from ai_dev_tools.runners.performance import record_performance
 
-    record_performance(
-        report,
-        operation,
-        stages,
-        startup_seconds + dispatch_seconds,
-    )
+    try:
+        record_performance(
+            report,
+            operation,
+            stages,
+            startup_seconds + dispatch_seconds,
+        )
+    except OSError:
+        from ai_dev_tools.models.report import Issue
+
+        report.issues.append(
+            Issue(
+                "warning",
+                "Optional local performance record could not be saved.",
+                code="PERFORMANCE_RECORD_UNAVAILABLE",
+            )
+        )
     report.finish()
 
 

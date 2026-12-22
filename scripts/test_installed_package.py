@@ -82,7 +82,20 @@ def _create_sample_project(project_dir: Path) -> None:
 
 
 def _smoke_entrypoint(entrypoint: Path, cwd: Path) -> None:
-    _run([str(entrypoint), "--version"], cwd)
+    # The installed CLI runs in a separate process, outside pytest fixtures.
+    # A clean venv alone does not isolate a user's opted-in telemetry profile.
+    with tempfile.TemporaryDirectory(prefix="ai-dev-smoke-profile-") as directory:
+        profile = Path(directory)
+        env = os.environ.copy()
+        env["AI_DEV_COMMUNITY_TELEMETRY_CONFIG_DIR"] = str(profile / "config")
+        env["AI_DEV_COMMUNITY_TELEMETRY_DATA_DIR"] = str(profile / "data")
+        env.pop("AI_DEV_COMMUNITY_TELEMETRY_ENDPOINT", None)
+        env.pop("AI_DEV_COMMUNITY_TELEMETRY_NO_AUTO_FLUSH", None)
+        _smoke_entrypoint_with_env(entrypoint, cwd, env)
+
+
+def _smoke_entrypoint_with_env(entrypoint: Path, cwd: Path, env: dict[str, str]) -> None:
+    _run([str(entrypoint), "--version"], cwd, env=env)
     json_commands = [
         [str(entrypoint), "capabilities", "--json"],
         [str(entrypoint), "doctor", "--json"],
@@ -91,9 +104,9 @@ def _smoke_entrypoint(entrypoint: Path, cwd: Path) -> None:
         [str(entrypoint), "map", "--json"],
     ]
     for command in json_commands:
-        result = _run(command, cwd)
+        result = _run(command, cwd, env=env)
         _assert_report_json(result.stdout, command[1])
-    _run([str(entrypoint), "check", "--mode", "changed", "--explain"], cwd)
+    _run([str(entrypoint), "check", "--mode", "changed", "--explain"], cwd, env=env)
     _run(
         [
             str(entrypoint),
@@ -104,6 +117,7 @@ def _smoke_entrypoint(entrypoint: Path, cwd: Path) -> None:
             "--explain",
         ],
         cwd,
+        env=env,
     )
     initialize = json.dumps(
         {
@@ -125,6 +139,7 @@ def _smoke_entrypoint(entrypoint: Path, cwd: Path) -> None:
         [str(entrypoint), "--project", str(cwd), "mcp", "serve"],
         cwd,
         input_text=f"{initialize}\n{project_status}\n",
+        env=env,
     )
     initialized, status_response = (json.loads(line) for line in mcp_result.stdout.splitlines())
     if initialized.get("result", {}).get("serverInfo", {}).get("name") != "ai-dev-cli-tools":
@@ -132,10 +147,10 @@ def _smoke_entrypoint(entrypoint: Path, cwd: Path) -> None:
     status = status_response.get("result", {})
     if status.get("isError") is not False or "structuredContent" not in status:
         raise SmokeError("installed MCP entrypoint did not accept tools/call request metadata")
-    _smoke_check_duration(entrypoint, cwd)
+    _smoke_check_duration(entrypoint, cwd, env)
 
 
-def _smoke_check_duration(entrypoint: Path, cwd: Path) -> None:
+def _smoke_check_duration(entrypoint: Path, cwd: Path, env: dict[str, str]) -> None:
     # Run real Ruff from the development environment through the installed wheel.
     # The wheel's venv remains independent and contains no editable source install.
     (cwd / "sample.py").write_text("value = 1\n", encoding="utf-8")
@@ -143,10 +158,11 @@ def _smoke_check_duration(entrypoint: Path, cwd: Path) -> None:
         '[commands]\nlint = "python -m ruff check sample.py"\n', encoding="utf-8"
     )
     result = _run(
-        [str(entrypoint), "--json", "check", "--mode", "fast", "--no-cache"], cwd,
+        [str(entrypoint), "--json", "check", "--mode", "fast", "--no-cache"],
+        cwd,
         env={
-            **os.environ,
-            "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""),
+            **env,
+            "PATH": str(Path(sys.executable).parent) + os.pathsep + env.get("PATH", ""),
         },
     )
     _assert_report_json(result.stdout, "check")
@@ -181,7 +197,10 @@ def _assert_report_json(output: str, command: str) -> None:
 
 
 def _run(
-    command: list[str], cwd: Path, *, input_text: str | None = None,
+    command: list[str],
+    cwd: Path,
+    *,
+    input_text: str | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(

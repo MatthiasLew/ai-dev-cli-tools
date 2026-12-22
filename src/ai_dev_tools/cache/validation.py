@@ -23,6 +23,23 @@ def validation_cache_key(
     command: list[str],
     workspace: str,
 ) -> str:
+    executable = command[0].replace(chr(92), "/").rsplit("/", 1)[-1].lower() if command else ""
+    if workspace and executable in {"cargo", "cargo.exe"}:
+        # Cargo can consume root manifests/lockfiles, shared build inputs and
+        # transitive workspace libraries. Keep the working directory in the
+        # key, but hash all indexed repository inputs, not just this crate.
+        return repository_fingerprint(
+            entries,
+            "",
+            (
+                "cargo-workspace-v2",
+                workspace.replace(chr(92), "/"),
+                *command,
+                platform.system(),
+                platform.machine(),
+                sys.version,
+            ),
+        )
     return repository_fingerprint(
         entries,
         workspace,

@@ -563,3 +563,161 @@ def test_changed_python_fixture_dependency_through_conftest(
         Path("tests/test_pricing.py"),
     }
     assert changed.exit_code == full.exit_code == 1
+
+
+def test_changed_python_direct_literal_loader_beats_unrelated_filename_match(
+    tmp_path: Path,
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    source = tmp_path / "calc.py"
+    source.write_text("def total(): return 10\n", encoding="utf-8")
+    (tests / "test_calc.py").write_text("def test_decoy(): assert 1 + 1 == 2\n", encoding="utf-8")
+    (tests / "test_contract.py").write_text(
+        "from importlib import import_module as load\n"
+        "def test_real(): assert load('calc').total() == 10\n",
+        encoding="utf-8",
+    )
+    for command in (
+        ["git", "init"],
+        ["git", "add", "."],
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    ):
+        assert run_command(command, tmp_path).exit_code == 0
+    source.write_text("def total(): return 11\n", encoding="utf-8")
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    assert full.exit_code == changed.exit_code == 1
+    assert full.summary["results"][0]["failed"] == changed.summary["results"][0]["failed"] == 1
+
+
+@pytest.mark.parametrize("layout", ["root-conftest", "suffix-test"])
+def test_changed_python_collects_default_pytest_layouts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, layout: str
+) -> None:
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\npythonpath = ['.']\n", encoding="utf-8"
+    )
+    (tmp_path / "arithmetic.py").write_text("TOTAL = 6\n", encoding="utf-8")
+    (tests / "test_arithmetic.py").write_text(
+        "def test_decoy():\n    assert True\n", encoding="utf-8"
+    )
+    if layout == "root-conftest":
+        (tmp_path / "conftest.py").write_text(
+            "import pytest\nfrom arithmetic import TOTAL\n"
+            "@pytest.fixture\ndef total():\n    return TOTAL\n",
+            encoding="utf-8",
+        )
+        name = "test_consumer.py"
+        body = "def test_consumer(total):\n    assert total == 14\n"
+    else:
+        name = "consumer_test.py"
+        body = "from arithmetic import TOTAL\ndef test_consumer():\n    assert TOTAL == 14\n"
+    (tests / name).write_text(body, encoding="utf-8")
+    monkeypatch.setattr(
+        "ai_dev_tools.runners.check.collect_changed_files", lambda _root: ["arithmetic.py"]
+    )
+
+    result = run_check(tmp_path, mode="changed", use_cache=False)
+    assert result.exit_code == 1
+    assert result.summary["first_failure"]["test"] == f"tests/{name}::test_consumer"
+
+
+@pytest.mark.parametrize("config", ["pytest.ini", "pyproject.toml"])
+@pytest.mark.parametrize("extra_changed", [[], ["check-output.log"]])
+def test_changed_python_custom_pytest_filename_falls_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config: str, extra_changed: list[str]
+) -> None:
+    pytest_toml = '[tool.pytest.ini_options]\npythonpath = ["."]\n'
+    if config == "pytest.ini":
+        (tmp_path / config).write_text(
+            "[pytest]\npythonpath = .\npython_files = test_*.py spec_*.py\n",
+            encoding="utf-8",
+        )
+    else:
+        pytest_toml += 'python_files = ["test_*.py", "spec_*.py"]\n'
+    (tmp_path / "pyproject.toml").write_text(pytest_toml, encoding="utf-8")
+    (tmp_path / "arithmetic.py").write_text("TOTAL = 6\n", encoding="utf-8")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_arithmetic.py").write_text(
+        "def test_decoy():\n    assert True\n", encoding="utf-8"
+    )
+    (tests / "spec_consumer.py").write_text(
+        "from arithmetic import TOTAL\ndef test_contract():\n    assert TOTAL == 14\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "ai_dev_tools.runners.check.collect_changed_files",
+        lambda _root: ["arithmetic.py", *extra_changed],
+    )
+
+    result = run_check(tmp_path, mode="changed", use_cache=False)
+    assert result.summary["changed_analysis"]["strategy"] == "broad_fallback"
+    assert result.exit_code == 1
+    assert result.summary["first_failure"]["test"] == "tests/spec_consumer.py::test_contract"
+
+
+@pytest.mark.parametrize("conftest_dir", [".", "tests"])
+@pytest.mark.parametrize("extra_changed", [[], ["check-output.log"]])
+def test_changed_python_pytest_plugins_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    conftest_dir: str,
+    extra_changed: list[str],
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\n', encoding="utf-8"
+    )
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "arithmetic.py").write_text("TOTAL = 6\n", encoding="utf-8")
+    (tmp_path / "helper_plugin.py").write_text(
+        "import pytest\nfrom arithmetic import TOTAL\n"
+        "@pytest.fixture\ndef total():\n    return TOTAL\n",
+        encoding="utf-8",
+    )
+    (tmp_path / conftest_dir / "conftest.py").write_text(
+        'pytest_plugins = ["helper_plugin"]\n', encoding="utf-8"
+    )
+    (tests / "test_arithmetic.py").write_text(
+        "def test_decoy():\n    assert True\n", encoding="utf-8"
+    )
+    (tests / "test_consumer.py").write_text(
+        "def test_contract(total):\n    assert total == 14\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "ai_dev_tools.runners.check.collect_changed_files",
+        lambda _root: ["arithmetic.py", *extra_changed],
+    )
+    full = run_check(tmp_path, mode="full", use_cache=False)
+    assert full.exit_code == 1
+    assert full.summary["first_failure"]["test"] == "tests/test_consumer.py::test_contract"
+
+    changed = run_check(tmp_path, mode="changed", use_cache=False)
+    assert changed.exit_code == 1
+    assert changed.summary["first_failure"]["test"] == full.summary["first_failure"]["test"]
+    assert changed.summary["changed_analysis"]["strategy"] == "broad_fallback"
+
+    # A cached success must not conceal a subsequent change in the plugin dependency.
+    source = tmp_path / "arithmetic.py"
+    source.write_text("TOTAL = 14\n", encoding="utf-8")
+    assert run_check(tmp_path, mode="changed", use_cache=True).exit_code == 0
+    source.write_text("TOTAL = 6\n", encoding="utf-8")
+    warmed = run_check(tmp_path, mode="changed", use_cache=True)
+    assert warmed.exit_code == 1
+    assert warmed.summary["first_failure"]["test"] == full.summary["first_failure"]["test"]

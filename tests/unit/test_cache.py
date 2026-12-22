@@ -333,4 +333,27 @@ def test_parallel_hashing_preserves_deterministic_order_and_content(tmp_path: Pa
     assert warm_result["entries"] == entries
 
 
-
+def test_cargo_workspace_validation_cache_covers_workspace_inputs(tmp_path: Path) -> None:
+    for name in ("rates", "orders"):
+        crate = tmp_path / "crates" / name
+        crate.mkdir(parents=True)
+        (crate / "Cargo.toml").write_text(f'[package]\nname="{name}"\n', encoding="utf-8")
+    manifest = tmp_path / "Cargo.toml"
+    manifest.write_text('[workspace]\nmembers=["crates/*"]\n', encoding="utf-8")
+    command = ["cargo", "test"]
+    first = update_repository_index(tmp_path)["entries"]
+    old = validation_cache_key(first, command, "crates/orders")
+    assert old != validation_cache_key(first, command, "crates/rates")
+    assert old == validation_cache_key(first, command, "crates/orders")
+    manifest.write_text('[workspace]\nmembers=["crates/*"]\nresolver="2"\n', encoding="utf-8")
+    second = update_repository_index(tmp_path)["entries"]
+    after_manifest = validation_cache_key(second, command, "crates/orders")
+    assert old != after_manifest
+    rates = tmp_path / "crates/rates/Cargo.toml"
+    rates.write_text('[package]\nname="rates"\nversion="0.2.0"\n', encoding="utf-8")
+    third = update_repository_index(tmp_path)["entries"]
+    assert after_manifest != validation_cache_key(third, command, "crates/orders")
+    # Other tools need not lose their existing workspace-local cache keys.
+    assert validation_cache_key(first, ["pytest"], "crates/orders") == validation_cache_key(
+        third, ["pytest"], "crates/orders"
+    )

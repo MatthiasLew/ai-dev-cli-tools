@@ -95,6 +95,9 @@ exclude = [".tmp-*"]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.mypy]
+# Both root and unit fixtures are named conftest.py; resolve modules by path.
+explicit_package_bases = true
+mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
 python_version = "3.11"
 strict = true
 warn_unreachable = true

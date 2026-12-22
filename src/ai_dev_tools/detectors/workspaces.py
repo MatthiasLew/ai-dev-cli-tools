@@ -116,13 +116,34 @@ def npm_workspace_dependents(root: Path, changed_workspaces: set[str]) -> set[st
     return dependents
 
 
+def _cargo_workspace_dependencies(
+    root: Path, crate_root: Path, tables: dict[str, object]
+) -> tuple[Path, dict[str, object]]:
+    package = tables.get("package")
+    explicit = package.get("workspace") if isinstance(package, dict) else None
+    if isinstance(explicit, str):
+        ancestors = [Path(os.path.normpath(crate_root / explicit))]
+    else:
+        ancestors = [crate_root, *crate_root.parents]
+    for directory in ancestors:
+        manifest = directory / "Cargo.toml"
+        if _ignored(root, manifest):
+            continue
+        workspace = _toml(manifest).get("workspace")
+        if isinstance(workspace, dict):
+            dependencies = workspace.get("dependencies")
+            return directory, dependencies if isinstance(dependencies, dict) else {}
+    return crate_root, {}
+
+
 def cargo_path_dependents(
     root: Path, changed_workspaces: set[str], candidates: set[str]
 ) -> set[str]:
-    """Find local Cargo consumers through normal and direct dev dependency paths."""
+    """Find consumers of affected local libraries, including inherited and dev paths."""
     root = root.resolve()
     changed = {root / workspace for workspace in changed_workspaces}
     consumers: dict[Path, set[str]] = {}
+    dev_consumers: dict[Path, set[str]] = {}
     selected: set[str] = set()
     for workspace in candidates:
         crate_root = root / workspace
@@ -130,20 +151,32 @@ def cargo_path_dependents(
         if _ignored(root, manifest):
             continue
         tables = _toml(manifest)
-        for section in ("dependencies", "dev-dependencies"):
-            dependencies = tables.get(section)
-            if not isinstance(dependencies, dict):
-                continue
-            for spec in dependencies.values():
-                path = spec.get("path") if isinstance(spec, dict) else None
-                if not isinstance(path, str) or not path:
+        workspace_root, inherited = _cargo_workspace_dependencies(root, crate_root, tables)
+        # Build dependencies may change generated library code. Include all
+        # target-specific tables conservatively: the eventual Cargo invocation
+        # may select a different target from the host doing the planning.
+        dependency_tables = [tables]
+        targets = tables.get("target")
+        if isinstance(targets, dict):
+            dependency_tables.extend(
+                target for target in targets.values() if isinstance(target, dict)
+            )
+        for table in dependency_tables:
+            for section in ("dependencies", "build-dependencies", "dev-dependencies"):
+                dependencies = table.get(section)
+                if not isinstance(dependencies, dict):
                     continue
-                dependency = Path(os.path.normpath(crate_root / path))
-                if section == "dependencies":
-                    consumers.setdefault(dependency, set()).add(workspace)
-                elif dependency in changed:
-                    # Dev dependencies affect this crate's tests only.
-                    selected.add(workspace)
+                for name, spec in dependencies.items():
+                    base = crate_root
+                    if isinstance(spec, dict) and spec.get("workspace") is True:
+                        spec = inherited.get(name)
+                        base = workspace_root
+                    path = spec.get("path") if isinstance(spec, dict) else None
+                    if not isinstance(path, str) or not path:
+                        continue
+                    dependency = Path(os.path.normpath(base / path))
+                    edges = dev_consumers if section == "dev-dependencies" else consumers
+                    edges.setdefault(dependency, set()).add(workspace)
 
     visited = changed.copy()
     pending = list(changed)
@@ -154,6 +187,10 @@ def cargo_path_dependents(
             if consumer not in visited:
                 visited.add(consumer)
                 pending.append(consumer)
+    # A dev-only edge affects the consumer's tests, not its library or
+    # downstream consumers. Apply it after resolving the library closure.
+    for dependency in visited:
+        selected.update(dev_consumers.get(dependency, ()))
     return selected
 
 

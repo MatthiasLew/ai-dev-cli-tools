@@ -95,11 +95,37 @@ def select_changed_checks(
                     [],
                     f"Python source moved or removed: {rel}. Running the full unit-test plan.",
                 )
-        if (
-            all(Path(path).suffix == ".py" for path in changed_files)
-            and all(Path(path).suffix == ".py" for path in selected_tests)
+        single_python_plan = (
+            all(Path(path).suffix == ".py" for path in selected_tests)
             and not any(task.workspace for task in plan if task.category == "unit_tests")
+        )
+        if (
+            single_python_plan
+            and any(Path(path).suffix == ".py" for path in changed_files)
+            and _has_pytest_filename_override(settings.project_root)
         ):
+            return ChangedSelection(
+                "broad_fallback",
+                "low",
+                changed_files,
+                [],
+                [],
+                "Custom pytest file patterns; running the full unit-test plan.",
+            )
+        if (
+            single_python_plan
+            and any(Path(path).suffix.lower() == ".py" for path in changed_files)
+            and _has_local_pytest_plugins(settings.project_root)
+        ):
+            return ChangedSelection(
+                "broad_fallback",
+                "low",
+                changed_files,
+                [],
+                [],
+                "Local pytest plugin declarations; running the full unit-test plan.",
+            )
+        if single_python_plan and all(Path(path).suffix == ".py" for path in changed_files):
             selected_tests = _include_python_indirect_tests(
                 settings.project_root, changed_files, selected_tests
             )
@@ -226,6 +252,33 @@ def _configuration_change_reason(changed_files: list[str]) -> str | None:
     return None
 
 
+def _has_pytest_filename_override(root: Path) -> bool:
+    # Let pytest apply its own precedence and pattern rules instead of guessing.
+    setting = re.compile(rb"""(?m)^[ \t]*(?:python_files|"python_files"|'python_files')[ \t]*=""")
+    return any(
+        setting.search(_read_python_probe(root, root / name))
+        for name in (
+            "pytest.ini",
+            ".pytest.ini",
+            "pyproject.toml",
+            "tox.ini",
+            "setup.cfg",
+            "pytest.toml",
+            ".pytest.toml",
+        )
+    )
+
+
+def _has_local_pytest_plugins(root: Path) -> bool:
+    # Plugin-provided fixtures and hooks may affect tests without a direct import.
+    # Do not import plugins during planning, or assume we know their dependencies.
+    declaration = re.compile(rb"(?m)^[ \t]*pytest_plugins[ \t]*(?::[^=\n]+)?=")
+    return any(
+        declaration.search(_read_python_probe(root, root / name))
+        for name in ("conftest.py", "tests/conftest.py")
+    )
+
+
 def _candidate_tests_for_source(path: Path) -> list[str]:
     stem = path.stem
     suffix = path.suffix.lower()
@@ -270,7 +323,7 @@ def _python_importing_tests(root: Path, source_path: Path) -> list[str]:
         f"from {module.rsplit('.', 1)[0]} import" if "." in module else "",
     }
     matches: list[str] = []
-    for test_path in (root / "tests").rglob("test_*.py"):
+    for test_path in _ordered_python_tests(root):
         resolved = _checkout_path(root, test_path)
         if resolved is None:
             continue
@@ -294,8 +347,11 @@ def _include_python_indirect_tests(
         if relative in selected:
             continue
         text = _read_python_probe(root, test)
-        if text and _test_imports_python_dependency(
-            root, text.decode("utf-8", errors="replace"), modules, dependencies
+        if text and (
+            (b"import_module" in text and bool(modules & _python_dependency_targets(root, test)))
+            or _test_imports_python_dependency(
+                root, text.decode("utf-8", errors="replace"), modules, dependencies
+            )
         ):
             selected.add(relative)
 
@@ -321,7 +377,7 @@ def _affected_conftest(
 ) -> bool:
     tests = root / "tests"
     for directory in reversed(test.parents):
-        if not directory.is_relative_to(tests):
+        if directory != root and not directory.is_relative_to(tests):
             continue
         if directory not in scopes and len(scopes) < _MAX_LOADER_PROBES:
             text = _read_python_probe(root, directory / "conftest.py")
@@ -337,6 +393,10 @@ def _affected_conftest(
     return False
 
 
+def _is_default_pytest_filename(name: str) -> bool:
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
 def _ordered_python_tests(root: Path) -> Iterator[Path]:
     for directory, directories, files in os.walk(root / "tests"):
         folder = Path(directory)
@@ -344,7 +404,7 @@ def _ordered_python_tests(root: Path) -> Iterator[Path]:
             directories.clear()
             continue
         directories.sort()
-        for name in sorted(fnmatch.filter(files, "test_*.py")):
+        for name in sorted(item for item in files if _is_default_pytest_filename(item)):
             yield folder / name
 
 

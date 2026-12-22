@@ -34,9 +34,9 @@ engine = get_engine()
 SessionFactory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
 
-def init_db(target_engine: Any = engine) -> None:
+def init_db(target_engine: Any = None) -> None:
     """Initialize database schema tables."""
-    Base.metadata.create_all(bind=target_engine)
+    Base.metadata.create_all(bind=engine if target_engine is None else target_engine)
 
 
 @contextmanager
@@ -86,10 +86,11 @@ def insert_telemetry_event(
             raise
 
 
-def check_db_health(target_engine: Any = engine) -> bool:
+def check_db_health(target_engine: Any = None) -> bool:
     """Ping database to confirm connectivity."""
     try:
-        with target_engine.connect() as conn:
+        active_engine = engine if target_engine is None else target_engine
+        with active_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         return True
     except Exception as exc:

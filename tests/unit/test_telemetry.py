@@ -2,7 +2,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
+import pytest
+
+from ai_dev_tools.community.config import (
+    DEFAULT_COMMUNITY_ENDPOINT,
+    get_user_config_dir,
+    get_user_data_dir,
+    load_community_config,
+)
+from ai_dev_tools.community.queue import queue_size
+from ai_dev_tools.community.service import wait_for_autoflush
+from ai_dev_tools.community.transport import UploadResult
 from ai_dev_tools.telemetry import aggregate_usage, import_usage, normalize_records, record_usage
 
 
@@ -187,3 +199,24 @@ def test_explicit_invalid_pricing_fails_closed(tmp_path: Path) -> None:
 
     assert report.status == "invalid_configuration"
     assert report.summary["reason_code"] == "INVALID_TELEMETRY"
+
+
+def test_local_usage_does_not_inherit_community_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    send = Mock(return_value=UploadResult(success=False, retryable=True))
+    monkeypatch.setattr("ai_dev_tools.community.service.send_event", send)
+    assert get_user_config_dir().is_relative_to(tmp_path)
+    assert get_user_data_dir().is_relative_to(tmp_path)
+    config = load_community_config()
+    assert config.telemetry_level == "off"
+    assert config.endpoint == DEFAULT_COMMUNITY_ENDPOINT
+
+    record_usage(tmp_path, client="cursor", input_tokens=10, output_tokens=5)
+    wait_for_autoflush(timeout=1.0)
+    assert queue_size() == 0
+    assert send.call_count == 0
+    result = aggregate_usage(tmp_path)
+    assert result["sessions"] == 1
+    assert result["input_tokens"] == 10
+    assert result["output_tokens"] == 5
