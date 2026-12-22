@@ -30,6 +30,8 @@
 - Fall back to the full pytest plan for custom file patterns, including mixed file changes.
 
 - Include the root conftest and pytest's default suffix test names when selecting changed tests.
+- Add optional read-only `structure review` placement guidance based on Git index paths,
+  with conflict detection and relevant tracked `AGENTS.md` paths.
 
 - Add optional imported before/after pytest regression evidence to finish reports.
 

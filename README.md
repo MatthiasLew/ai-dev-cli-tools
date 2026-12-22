@@ -430,3 +430,7 @@ acceptance evidence required for future changes.
 ai-dev does not reset, clean, commit, push, merge, clone organizations, synchronize repositories, delete containers, publish releases, or remove user files.
 
 Shell completion scripts are generated with `ai-dev completion bash|zsh|fish|powershell` and can be sourced or installed using the normal mechanism for the selected shell.
+
+### Planned file placement
+
+`ai-dev structure review test_new.py guide.md` provides read-only, conservative hints before adding files. See [Structure review](docs/STRUCTURE_REVIEW.md).

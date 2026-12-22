@@ -56,6 +56,11 @@ def build_parser() -> argparse.ArgumentParser:
     map_parser.add_argument("--max-files", type=int, default=500)
     map_parser.add_argument("--max-depth", type=int, default=6)
 
+    structure = sub.add_parser("structure", help="Read-only repository placement hints")
+    structure_sub = structure.add_subparsers(dest="structure_command", required=True)
+    structure_review = structure_sub.add_parser("review")
+    structure_review.add_argument("paths", nargs="+", help="Planned repository-relative paths")
+
     review = sub.add_parser("test-quality-review", help="Review an existing pytest file statically")
     review.add_argument("test_file", type=Path, help="Local Python pytest source")
     review.add_argument("--contract", type=Path, help="Explicit behavior for a companion template")
@@ -388,6 +393,29 @@ def main(argv: list[str] | None = None) -> int:
     command_started = time.monotonic()
     parser = build_parser()
     args = parser.parse_args(_normalize_global_flags(argv))
+    if args.command == "structure":
+        from ai_dev_tools.runners.structure_review import StructureError, review_repository
+
+        try:
+            reviews = review_repository(args.project, args.paths)
+        except StructureError as exc:
+            if args.json:
+                print(json.dumps({"status": "invalid_input", "error": str(exc)}))
+            else:
+                print(f"structure review: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        if args.json:
+            print(json.dumps({"status": "success", "reviews": reviews}, sort_keys=True))
+        elif not args.quiet:
+            for item in reviews:
+                print(f"{item['path']}: {item['status']} ({item['reason']})")
+                if item["suggestion"]:
+                    print(f"  Suggested: {item['suggestion']}")
+                if item["examples"]:
+                    print("  Examples: " + ", ".join(item["examples"]))
+                if item["instruction_files"]:
+                    print("  Check instructions first: " + ", ".join(item["instruction_files"]))
+        return EXIT_SUCCESS
     if args.command == "test-quality-review":
         from ai_dev_tools.runners.test_quality import ContractError
         from ai_dev_tools.runners.test_quality_review import render_review, review_tests
