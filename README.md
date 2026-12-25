@@ -9,6 +9,16 @@ Cross-platform Python CLI helpers for AI coding agents and humans who want conci
 Use `ai-dev finish --regression-evidence paired-evidence.json` to attach existing pytest evidence.
 See [paired regression evidence](docs/REGRESSION_EVIDENCE.md).
 
+`ai-dev finish` now executes changed-mode checks without reusing a cached green result.
+It compares fresh content fingerprints of regular Git-indexed inputs (including non-ignored
+untracked files), project location, Git HEAD and branch before and after the operation.
+A changed or unavailable snapshot blocks `ready_to_commit`; the actual check result is retained.
+See `summary.validation.freshness` in the JSON report. Re-run `finish` after later edits.
+This is not an atomic filesystem snapshot, signed evidence, staged-commit verification, or proof
+of full-suite coverage. Ignored files and generated `.ai` state are outside the fingerprint scope.
+A repository without a verifiable HEAD or with non-regular indexed inputs cannot receive a
+matching snapshot. Keep generated logs/reports outside that input scope.
+
 ## Optional test planning
 
 Use `ai-dev test-quality contract.json` to turn explicit expected behavior into an assertion plan without running tests. See [direct, property and integration contracts](docs/TEST_QUALITY.md) and
