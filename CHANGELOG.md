@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Prevent `finish` from declaring a ready-to-commit result when indexed inputs, HEAD or
+  branch change during validation or the snapshot cannot be verified. Perform fresh
+  changed-mode checks for this final gate and retain the actual check result.
+
 - Isolate installed-wheel smoke subprocesses from ambient telemetry profiles;
   keep standalone collector E2E delivery bound to its chosen test endpoint.
 

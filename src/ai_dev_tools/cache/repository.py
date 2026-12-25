@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import posixpath
+import stat as stat_module
 import subprocess
 import threading
 import time
@@ -222,6 +223,54 @@ def repository_fingerprint(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def capture_indexed_input_fingerprint(root: Path) -> str | None:
+    """Hash current regular Git-indexed inputs without reusing cached digests.
+
+    This is a point-in-time observation of the normal indexed file scope,
+    not an atomic snapshot. Ignored/generated inputs remain outside this scope.
+    """
+    root = root.resolve()
+    settings = load_settings(root)
+    custom_ignores = (settings.ignore_paths - DEFAULT_IGNORES) | {".ai", ".git"}
+    files = _git_project_file_entries(root, custom_ignores, strict=True)
+    if files is None:
+        return None
+    entries: list[IndexEntry] = []
+    try:
+        for path, relative, before in files:
+            if not stat_module.S_ISREG(before.st_mode) or not path.resolve().is_relative_to(root):
+                return None
+            digest = _sha256(path)
+            after = path.stat(follow_symlinks=False)
+            if (
+                before.st_dev,
+                before.st_ino,
+                before.st_mode,
+                before.st_size,
+                before.st_mtime_ns,
+                before.st_ctime_ns,
+            ) != (
+                after.st_dev,
+                after.st_ino,
+                after.st_mode,
+                after.st_size,
+                after.st_mtime_ns,
+                after.st_ctime_ns,
+            ):
+                return None
+            entries.append(
+                {
+                    "path": relative,
+                    "size": after.st_size,
+                    "mtime_ns": after.st_mtime_ns,
+                    "sha256": digest,
+                }
+            )
+    except (OSError, RuntimeError):
+        return None
+    return repository_fingerprint(entries)
+
+
 def _is_ignored_name(name: str, ignored: set[str]) -> bool:
     if name in ignored:
         return True
@@ -249,7 +298,7 @@ def is_ignored_path(relative: str, ignored: set[str]) -> bool:
 
 
 def _git_project_file_entries(
-    root: Path, custom_ignores: set[str]
+    root: Path, custom_ignores: set[str], *, strict: bool = False
 ) -> list[tuple[Path, str, os.stat_result]] | None:
     try:
         proc = subprocess.run(
@@ -274,7 +323,12 @@ def _git_project_file_entries(
             path = root / rel_normalized
             try:
                 stat = path.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                # Deleted tracked paths have no current working-tree bytes.
+                continue
             except OSError:
+                if strict:
+                    return None
                 continue
             entries.append((path, rel_normalized, stat))
         return entries
